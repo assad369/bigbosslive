@@ -13,7 +13,7 @@ void main() {
       memberCount: 1234,
     ),
     rank: rank,
-    periodDiamonds: 987654321,
+    combinedDiamonds: 987654321,
   );
 
   for (final rank in [1, 2, 3, 12]) {

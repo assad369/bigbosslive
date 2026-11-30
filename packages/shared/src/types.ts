@@ -697,7 +697,9 @@ export interface AgencySummary {
 /** A row of the home-screen "Top agencies" slider. */
 export interface TopAgency extends AgencySummary {
   rank: number;
-  /** Diamonds the agency's hosts earned this month (agency timezone). */
+  /** The hosts' combined current wallet balance: what the slider shows and ranks on. Never resets monthly. */
+  combinedDiamonds: number;
+  /** @deprecated Same value as `combinedDiamonds`, kept for app builds that read this field. */
   periodDiamonds: number;
 }
 
@@ -728,7 +730,7 @@ export interface AgencyDashboard {
   };
   /** The caller's role: the owner, or an agency admin. */
   role: 'owner' | 'admin';
-  /** Position in this month's agency ranking, 1-based; null while suspended. */
+  /** Position in the Top agencies ranking (hosts' combined balance), 1-based; null while suspended. */
   rank: number | null;
   periodKey: string;
   totals: {

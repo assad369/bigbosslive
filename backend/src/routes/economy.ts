@@ -238,7 +238,7 @@ export function economyRoutes(ctx: Ctx): Router {
     res.json({ ...result, items: result.items.map(toAgencySummary) });
   });
 
-  /** Home-screen "Top agencies" slider: this month's ranking. */
+  /** Home-screen "Top agencies" slider: ranked by the hosts' combined current balance (never resets monthly). */
   r.get('/agencies/top', async (req, res) => {
     const { limit } = parseQuery(
       req,

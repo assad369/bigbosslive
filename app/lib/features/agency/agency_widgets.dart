@@ -108,7 +108,7 @@ class AgencyRankCard extends StatelessWidget {
       child: Semantics(
         button: onTap != null,
         label:
-            'Rank ${top.rank}, ${a.name}, ${Fmt.diamonds(top.periodDiamonds)} '
+            'Rank ${top.rank}, ${a.name}, ${Fmt.diamonds(top.combinedDiamonds)} '
             'diamonds this month, ${a.memberCount} hosts',
         excludeSemantics: true,
         child: DecoratedBox(
@@ -242,7 +242,7 @@ class AgencyRankCard extends StatelessWidget {
                                   Row(
                                     children: [
                                       Flexible(
-                                        child: _DiamondPill(top.periodDiamonds),
+                                        child: _DiamondPill(top.combinedDiamonds),
                                       ),
                                       const SizedBox(width: 8),
                                       Flexible(

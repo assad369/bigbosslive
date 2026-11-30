@@ -152,9 +152,19 @@ void main() {
         'code': 'HA-X',
         'name': 'Crown',
         'rank': 1,
+        'combinedDiamonds': 4200,
+        'periodDiamonds': 4200,
+      });
+      expect((t.rank, t.combinedDiamonds, t.agency.name), (1, 4200, 'Crown'));
+      // An older server sends only `periodDiamonds`.
+      final legacy = TopAgency.fromJson({
+        'id': 'a1',
+        'code': 'HA-X',
+        'name': 'Crown',
+        'rank': 1,
         'periodDiamonds': 99,
       });
-      expect((t.rank, t.periodDiamonds, t.agency.name), (1, 99, 'Crown'));
+      expect(legacy.combinedDiamonds, 99);
     });
 
     test('EntryEvent reads the effect, or the legacy cosmetic', () {

@@ -6,7 +6,7 @@ import '../../core/widgets/carousel.dart';
 import '../agency/agency_providers.dart';
 import '../agency/agency_widgets.dart';
 
-/// "Top agencies" on the Popular tab: this month's ranking, auto-advancing. Hidden while
+/// "Top agencies" on the Popular tab, ranked by the hosts' combined balance, auto-advancing. Hidden while
 /// there are no active agencies; a newly created agency appears on the next refresh.
 class TopAgencySlider extends ConsumerWidget {
   const TopAgencySlider({super.key});

@@ -73,6 +73,7 @@ const zeroPeriod = (key: string): AgencyDoc['period'] => ({
 
 type Counter = 'diamonds' | 'liveSeconds' | 'commission' | 'gifts';
 type Actor = { agency: AgencyDoc; role: 'owner' | 'admin'; uid: string };
+type RankedAgency = { doc: AgencyDoc; combinedDiamonds: number };
 
 export function newAgencyCode(): string {
   let code = 'HA-';
@@ -103,7 +104,7 @@ export function toAgencySummary(a: AgencyDoc): AgencySummary {
  * own, and only a platform admin can unlock them.
  */
 export class AgenciesService {
-  private ranking: { at: number; key: string; rows: AgencyDoc[] } | null = null;
+  private ranking: { at: number; rows: RankedAgency[] } | null = null;
 
   constructor(private readonly ctx: Ctx) {}
 
@@ -262,41 +263,57 @@ export class AgenciesService {
   }
 
   /**
-   * Active agencies ranked by this month's host diamonds, then size, then age. New agencies
-   * appear straight away with zero. Kept in memory briefly: it backs the home screen.
+   * Active agencies ranked by their hosts' combined CURRENT wallet balance (`users.wallet.diamonds`
+   * of every member; the owner is never a member), then size, then age. It is a live balance, not
+   * this month's earnings, so the ranking never resets when a month starts. Accepted consequence:
+   * a withdrawal lowers a host's wallet, so an agency can drop when its hosts get paid. New
+   * agencies appear straight away with zero. Kept in memory briefly: it backs the home screen.
    */
-  private async rankedAgencies(): Promise<AgencyDoc[]> {
-    const key = this.currentPeriodKey();
+  private async rankedAgencies(): Promise<RankedAgency[]> {
     const now = this.ctx.clock.now().getTime();
-    if (this.ranking && this.ranking.key === key && now - this.ranking.at < RANKING_TTL_MS)
-      return this.ranking.rows;
-    const rows = await this.ctx.col.agencies
-      .aggregate<AgencyDoc>([
-        { $match: { status: 'active' } },
+    if (this.ranking && now - this.ranking.at < RANKING_TTL_MS) return this.ranking.rows;
+    const agencies = await this.ctx.col.agencies.find({ status: 'active' }).toArray();
+    const balances = await this.ctx.col.agencyMembers
+      .aggregate<{ _id: ObjectId; diamonds: number }>([
+        { $match: { agencyId: { $in: agencies.map((a) => a._id) } } },
         {
-          $addFields: {
-            _rankDiamonds: { $cond: [{ $eq: ['$period.key', key] }, '$period.diamonds', 0] },
+          $lookup: {
+            from: this.ctx.col.users.collectionName,
+            localField: 'userId',
+            foreignField: '_id',
+            as: 'u',
           },
         },
-        { $sort: { _rankDiamonds: -1, memberCount: -1, createdAt: 1, _id: 1 } },
-        { $project: { _rankDiamonds: 0 } },
+        { $group: { _id: '$agencyId', diamonds: { $sum: { $sum: '$u.wallet.diamonds' } } } },
       ])
       .toArray();
-    this.ranking = { at: now, key, rows };
+    const byId = new Map(balances.map((b) => [String(b._id), b.diamonds ?? 0]));
+    const rows = agencies
+      .map((doc) => ({ doc, combinedDiamonds: byId.get(String(doc._id)) ?? 0 }))
+      .sort(
+        (a, b) =>
+          b.combinedDiamonds - a.combinedDiamonds ||
+          b.doc.memberCount - a.doc.memberCount ||
+          a.doc.createdAt.getTime() - b.doc.createdAt.getTime() ||
+          String(a.doc._id).localeCompare(String(b.doc._id)),
+      );
+    this.ranking = { at: now, rows };
     return rows;
   }
 
   async top(limit: number): Promise<TopAgency[]> {
     const rows = await this.rankedAgencies();
-    return rows.slice(0, limit).map((a, i) => ({
-      ...toAgencySummary(a),
+    return rows.slice(0, limit).map(({ doc, combinedDiamonds }, i) => ({
+      ...toAgencySummary(doc),
       rank: i + 1,
-      periodDiamonds: this.period(a).diamonds,
+      combinedDiamonds,
+      // App builds before `combinedDiamonds` show this field on the slider, so it carries the same value.
+      periodDiamonds: combinedDiamonds,
     }));
   }
 
   async rankOf(agencyId: ObjectId): Promise<number | null> {
-    const idx = (await this.rankedAgencies()).findIndex((a) => a._id.equals(agencyId));
+    const idx = (await this.rankedAgencies()).findIndex((a) => a.doc._id.equals(agencyId));
     return idx < 0 ? null : idx + 1;
   }
 

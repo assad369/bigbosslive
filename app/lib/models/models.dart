@@ -1633,15 +1633,20 @@ class TopAgency {
   const TopAgency({
     required this.agency,
     required this.rank,
-    required this.periodDiamonds,
+    required this.combinedDiamonds,
   });
   final AgencySummary agency;
   final int rank;
-  final int periodDiamonds;
+
+  /// The hosts' combined current wallet balance; never resets when a month starts.
+  final int combinedDiamonds;
   factory TopAgency.fromJson(Json j) => TopAgency(
     agency: AgencySummary.fromJson(j),
     rank: j.integer('rank'),
-    periodDiamonds: j.integer('periodDiamonds'),
+    // Servers before `combinedDiamonds` sent only `periodDiamonds`.
+    combinedDiamonds: j['combinedDiamonds'] != null
+        ? j.integer('combinedDiamonds')
+        : j.integer('periodDiamonds'),
   );
 }
 
