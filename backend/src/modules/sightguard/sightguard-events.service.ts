@@ -64,7 +64,15 @@ export class SightGuardEventsService {
   private async onViolation(v: LiveViolationData): Promise<void> {
     const live = this.ctx.services.live;
     let room = await live.liveByLivekitRoom(v.room);
-    if (!room) return; // already ended, or not one of ours
+    if (!room) {
+      // A retry whose first attempt ended the live but failed to ban: the ban still applies.
+      // (`autoBan` skips a user already banned, so it runs at most once.)
+      if (v.action === 'end_room' && v.recommendBan) {
+        const ended = await this.ctx.col.liveRooms.findOne({ livekitRoom: v.room });
+        if (ended) await this.autoBan(v.participantIdentity, endRoomReason(v.reasons), ended);
+      }
+      return; // already ended, or not one of ours
+    }
     const uid = v.participantIdentity;
     // In a PK battle the opponent's tracks are SFU-forwarded into this room under their own
     // identity: act on the opponent's own live, as its host.
@@ -73,8 +81,7 @@ export class SightGuardEventsService {
       if (own?.pkBattleId?.equals(room.pkBattleId)) room = own;
     }
     const isHost = uid === room.hostId;
-    const categories = v.reasons.map((r) => r.category);
-    const why = `Automated moderation: ${categories.join(', ') || 'policy violation'}`;
+    const why = endRoomReason(v.reasons);
     this.ctx.log.warn(
       { roomId: String(room._id), uid, action: v.action, strikes: v.strikes, source: v.source },
       'sightguard live violation',
@@ -168,7 +175,7 @@ export class SightGuardEventsService {
         break;
       case 'live_title':
         if (!ObjectId.isValid(ref.roomId)) return;
-        await s.live.systemResetRoomField(new ObjectId(ref.roomId), 'title');
+        await s.live.systemResetRoomField(new ObjectId(ref.roomId), 'title', ref.title);
         break;
       case 'live_cover':
         if (!ObjectId.isValid(ref.roomId)) return;
@@ -218,6 +225,11 @@ export class SightGuardEventsService {
         .notify(owner, { type: 'system', title: 'Content removed', body: notice })
         .catch((err: unknown) => this.ctx.log.warn({ err }, 'moderation notice failed'));
   }
+}
+
+function endRoomReason(reasons: LiveViolationData['reasons']): string {
+  const categories = reasons.map((r) => r.category);
+  return `Automated moderation: ${categories.join(', ') || 'policy violation'}`;
 }
 
 function refId(ref: ContentRef): string {

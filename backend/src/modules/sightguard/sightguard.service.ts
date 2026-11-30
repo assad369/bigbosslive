@@ -24,7 +24,8 @@ const contentRefSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('comment'), commentId: z.string() }),
   z.object({ type: z.literal('message'), messageId: z.string() }),
   z.object({ type: z.literal('live_message'), roomId: z.string(), messageId: z.string() }),
-  z.object({ type: z.literal('live_title'), roomId: z.string() }),
+  // `title` is the stored title, so an undo leaves a newer one alone (absent on older refs).
+  z.object({ type: z.literal('live_title'), roomId: z.string(), title: z.string().optional() }),
   z.object({
     type: z.literal('live_cover'),
     roomId: z.string(),
@@ -58,6 +59,10 @@ export class SightGuardService {
 
   get enabled(): boolean {
     return this.ctx.sightguard.enabled;
+  }
+
+  get videoEnabled(): boolean {
+    return this.enabled && this.ctx.env.SIGHTGUARD_VIDEO_ENABLED;
   }
 
   /** Throws `content_rejected` when the text is rejected; allows when SightGuard is down. */
@@ -108,9 +113,12 @@ export class SightGuardService {
       try {
         v = await check();
       } catch (err) {
-        if (!(err instanceof ModerationUnavailableError)) throw err;
-        if (err.invalidMedia) throw contentRejected([], 'This file is not a valid image');
-        this.ctx.log.warn({ err, channel }, 'sightguard image check failed closed');
+        if (err instanceof ModerationUnavailableError && err.invalidMedia)
+          throw contentRejected([], 'This file is not a valid image');
+        // An outage, or a refused call (bad key, missing scope): either way it wasn't checked.
+        if (err instanceof ModerationUnavailableError)
+          this.ctx.log.warn({ err, channel }, 'sightguard image check failed closed');
+        else this.ctx.log.error({ err, channel }, 'sightguard image check refused, failing closed');
         throw moderationUnavailable();
       }
     } else {
@@ -119,9 +127,12 @@ export class SightGuardService {
     if (v?.decision === 'reject') throw contentRejected(v.categories);
   }
 
-  /** Async video check; a reject arrives as `video.completed` and undoes `ref`. */
+  /**
+   * Async video check; a reject arrives as `video.completed` and undoes `ref`. Does nothing
+   * unless SIGHTGUARD_VIDEO_ENABLED (uploaded videos aren't moderated for now).
+   */
   async submitVideo(url: string, uid: string, ref: ContentRef): Promise<void> {
-    if (!this.enabled) return;
+    if (!this.videoEnabled) return;
     await this.enqueue('sightguard.video', { url, userId: uid, metadata: metadataOf(ref)! });
   }
 
@@ -168,6 +179,7 @@ export class SightGuardService {
     userId: string;
     metadata: Record<string, string>;
   }): Promise<void> {
+    if (!this.videoEnabled) return; // switched off since it was queued
     await this.retryable('video submit', () =>
       this.ctx.sightguard.submitVideo(job.url, {
         channel: 'post_video',

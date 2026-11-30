@@ -187,7 +187,7 @@ regardless (`npm ci --include=dev`).
 | `AGENCY_RESET_TIMEZONE` | `Asia/Dhaka` |
 | `ASADSOFT_API_URL`, `ASADSOFT_API_KEY`, `ASADSOFT_API_SECRET`, `ASADSOFT_WALLET_TOKEN` | AsadSoft games: all four or none, see [GAMES.md](GAMES.md) |
 | `GAMES_REPORT_TIMEZONE` | `Asia/Dhaka` (day boundaries of the games reports) |
-| `SIGHTGUARD_ENABLED`, `SIGHTGUARD_API_URL`, `SIGHTGUARD_API_KEY`, `SIGHTGUARD_WEBHOOK_SECRET`, `SIGHTGUARD_LIVEKIT_CONNECTION_ID` | content moderation (optional, off by default), see [sightguard.md](sightguard.md) |
+| `SIGHTGUARD_ENABLED`, `SIGHTGUARD_API_URL`, `SIGHTGUARD_API_KEY`, `SIGHTGUARD_WEBHOOK_SECRET`, `SIGHTGUARD_LIVEKIT_CONNECTION_ID`, `SIGHTGUARD_VIDEO_ENABLED` | content moderation (optional, off by default; uploaded-video checks stay off), see [sightguard.md](sightguard.md) |
 
 The server validates its environment at boot and refuses to start in production without
 `REDIS_URL`, `LIVEKIT_*` and `FIREBASE_PROJECT_ID`. Any problem shows up as one error in the

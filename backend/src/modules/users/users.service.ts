@@ -129,6 +129,12 @@ export class UsersService {
     // Signup fields get the same checks as later edits (`updateProfile`).
     const bio = input.bio ? await this.ctx.services.moderation.assertClean(input.bio, 'bio') : '';
     const sightguard = this.ctx.services.sightguard;
+    if (input.displayName)
+      await sightguard.assertText('username', input.displayName, token.uid, {
+        type: 'profile',
+        uid: token.uid,
+        field: 'displayName',
+      });
     if (input.bio)
       await sightguard.assertText('bio', input.bio, token.uid, {
         type: 'profile',

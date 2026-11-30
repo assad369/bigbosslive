@@ -12,6 +12,7 @@ afterAll(async () => h.close());
 beforeEach(() => {
   h.sightguard.reset();
   h.ctx.env.SIGHTGUARD_AUTO_BAN = false;
+  h.ctx.env.SIGHTGUARD_VIDEO_ENABLED = false;
 });
 
 const img = (uid: string, folder = 'avatars') =>
@@ -25,22 +26,26 @@ const deliver = (type: string, data: Record<string, unknown>, id = `evt_${evtSeq
     .set('Content-Type', 'application/json')
     .send(JSON.stringify({ id, type, createdAt: '', projectId: 'p', data }));
 
-const violation = (room: string, uid: string, action: string, extra: object = {}) =>
-  deliver('live.violation', {
-    sessionId: 's',
-    room,
-    participantIdentity: uid,
-    trackSid: 'TR',
-    source: 'video',
-    action,
-    strikes: 1,
-    reasons: [{ category: 'nudity.explicit' }],
-    scores: {},
-    evidence: {},
-    enforced: false,
-    recommendBan: false,
-    ...extra,
-  });
+const violation = (room: string, uid: string, action: string, extra: object = {}, id?: string) =>
+  deliver(
+    'live.violation',
+    {
+      sessionId: 's',
+      room,
+      participantIdentity: uid,
+      trackSid: 'TR',
+      source: 'video',
+      action,
+      strikes: 1,
+      reasons: [{ category: 'nudity.explicit' }],
+      scores: {},
+      evidence: {},
+      enforced: false,
+      recommendBan: false,
+      ...extra,
+    },
+    id,
+  );
 
 const review = (metadata: Record<string, string>, extra: object = {}) =>
   deliver('review.completed', {
@@ -101,6 +106,17 @@ describe('SightGuard checks', () => {
     await h.api.patch('/v1/me').set(h.as('ann')).send({ bio: 'Hello there' }).expect(200);
   });
 
+  it('fails closed with 503 when SightGuard refuses the call (bad key, missing scope)', async () => {
+    h.sightguard.outage = 'refused';
+    const res = await h.api
+      .patch('/v1/me')
+      .set(h.as('ann'))
+      .send({ avatarUrl: img('ann') });
+    expect(res.status).toBe(503);
+    expect(res.body.error.code).toBe('moderation_unavailable');
+    await h.api.patch('/v1/me').set(h.as('ann')).send({ bio: 'Still fine' }).expect(200);
+  });
+
   it('refuses undecodable avatars', async () => {
     h.sightguard.outage = 'invalid_media';
     const res = await h.api
@@ -134,6 +150,21 @@ describe('SightGuard checks', () => {
     const res = await h.api.patch('/v1/me').set(h.as('ben')).send({ displayName: 'Bad Name' });
     expect(res.status).toBe(422);
     expect(res.body.error.code).toBe('content_rejected');
+  });
+
+  it('checks the display name given at signup', async () => {
+    h.sightguard.reject('Signup Slur', 'text.insult');
+    const res = await h.api
+      .post('/v1/auth/session')
+      .set(h.as('newcomer'))
+      .send({ displayName: 'Signup Slur' });
+    expect(res.status).toBe(422);
+    expect(res.body.error.code).toBe('content_rejected');
+    expect(h.sightguard.checks.at(-1)!.req).toMatchObject({
+      channel: 'username',
+      metadata: { type: 'profile', uid: 'newcomer', field: 'displayName' },
+    });
+    expect(await h.ctx.col.users.findOne({ _id: 'newcomer' })).toBeNull();
   });
 
   it('moderates feed text and images, failing open for post images', async () => {
@@ -184,7 +215,21 @@ describe('SightGuard checks', () => {
     expect(h.sightguard.checks.at(-1)!.req.channel).toBe('chat_media');
   });
 
+  it('does not submit feed videos while SIGHTGUARD_VIDEO_ENABLED is off', async () => {
+    const url = img('ann', 'posts').replace('.webp', '.mp4');
+    await h.api
+      .post('/v1/feed')
+      .set(h.as('ann'))
+      .send({ text: 'clip', media: [{ url, type: 'video' }] })
+      .expect(201);
+    // A job queued before the switch-off is dropped too.
+    await h.ctx.services.sightguard.runVideoJob({ url, userId: 'ann', metadata: {} });
+    await h.jobs.drain();
+    expect(h.sightguard.videos).toEqual([]);
+  });
+
   it('submits feed videos asynchronously and removes the post when rejected', async () => {
+    h.ctx.env.SIGHTGUARD_VIDEO_ENABLED = true;
     const url = img('ann', 'posts').replace('.webp', '.mp4');
     const res = await h.api
       .post('/v1/feed')
@@ -355,6 +400,31 @@ describe('SightGuard webhooks', () => {
     await h.ctx.services.users.unban('rival');
   });
 
+  it('still bans when an end_room retry finds the live already ended', async () => {
+    h.ctx.env.SIGHTGUARD_AUTO_BAN = true;
+    const { id, livekitRoom } = await goLive('guest');
+    const users = h.ctx.services.users;
+    const ban = users.ban.bind(users);
+    users.ban = async () => {
+      throw new Error('mongo hiccup');
+    };
+    try {
+      await violation(livekitRoom, 'guest', 'end_room', { recommendBan: true }, 'evt_retry').expect(
+        500,
+      );
+    } finally {
+      users.ban = ban;
+    }
+    const room = (await roomDoc(id))!;
+    expect(room).toMatchObject({ status: 'ended', endReason: 'moderation' });
+    expect((await h.ctx.col.users.findOne({ _id: 'guest' }))!.status).toBe('active');
+    await violation(livekitRoom, 'guest', 'end_room', { recommendBan: true }, 'evt_retry').expect(
+      200,
+    );
+    expect((await h.ctx.col.users.findOne({ _id: 'guest' }))!.status).toBe('banned');
+    await users.unban('guest');
+  });
+
   it('applies a PK opponent violation to the opponent own live', async () => {
     const a = await goLive('host');
     const b = await goLive('rival');
@@ -444,7 +514,16 @@ describe('SightGuard webhooks', () => {
       .send({ title: 'Borderline', coverUrl: img('host', 'covers') })
       .expect(200);
     const cover = (await roomDoc(id))!.coverUrl!;
-    await review({ type: 'live_title', roomId: id }).expect(200);
+    // The ref carries the checked title, so a reject of an older title is a no-op.
+    const titleCheck = h.sightguard.checks.find((c) => c.req.channel === 'live_title')!;
+    expect(titleCheck.req.metadata).toEqual({
+      type: 'live_title',
+      roomId: id,
+      title: 'Borderline',
+    });
+    await review({ type: 'live_title', roomId: id, title: 'Older title' }).expect(200);
+    expect((await roomDoc(id))!.title).toBe('Borderline');
+    await review({ type: 'live_title', roomId: id, title: 'Borderline' }).expect(200);
     await review({ type: 'live_cover', roomId: id, field: 'coverUrl', url: cover }).expect(200);
     const room = (await roomDoc(id))!;
     expect(room.title).toBe('User host');

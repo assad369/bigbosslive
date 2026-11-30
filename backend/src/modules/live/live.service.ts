@@ -389,7 +389,12 @@ export class LiveService {
       await this.ctx.services.sightguard.assertText('live_title', input.title, hostId, {
         type: 'live_title',
         roomId: String(roomId),
+        title,
       });
+    // Tags are shown on room cards: same word filter as the title.
+    const tags: string[] = [];
+    for (const tag of input.tags)
+      tags.push(await this.ctx.services.moderation.assertClean(tag, 'tags'));
     if (input.coverUrl && input.coverUrl !== host.avatarUrl)
       await this.assertCover(roomId, hostId, 'coverUrl', input.coverUrl);
     const liveCfg = await this.ctx.services.config.get('live');
@@ -410,7 +415,7 @@ export class LiveService {
       title,
       // Snapshot the avatar so lists stay stable if the host changes it mid-live.
       coverUrl: input.coverUrl ?? host.avatarUrl ?? null,
-      tags: input.tags,
+      tags,
       country: host.country,
       livekitRoom: `bb_${hostId}_${now.getTime()}`,
       viewerCount: 0,
@@ -565,6 +570,7 @@ export class LiveService {
         await this.ctx.services.sightguard.assertText('live_title', patch.title, hostId, {
           type: 'live_title',
           roomId: String(roomId),
+          title: $set.title,
         });
     }
     for (const field of ['coverUrl', 'backgroundUrl'] as const) {

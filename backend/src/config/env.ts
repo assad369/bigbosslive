@@ -75,6 +75,12 @@ const EnvSchema = z.object({
    * confirms a live violation. Off by default: moderators confirm bans themselves.
    */
   SIGHTGUARD_AUTO_BAN: bool.default(false),
+  /**
+   * Check uploaded post videos (async, `post_video`). Off by default: turning it on needs the
+   * `moderate:video` scope on the key. Live streams are supervised separately
+   * (SIGHTGUARD_LIVEKIT_CONNECTION_ID).
+   */
+  SIGHTGUARD_VIDEO_ENABLED: bool.default(false),
 
   /** YouTube Data API v3 key for YouTube music in lives (`features.youtubeEnabled`). */
   YOUTUBE_API_KEY: z.string().optional(),

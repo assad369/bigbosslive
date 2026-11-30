@@ -229,7 +229,8 @@ export const fakeStorage: StorageGateway & {
 export class FakeSightGuard implements SightGuardGateway {
   enabled = true;
   liveEnabled = true;
-  outage: false | 'down' | 'invalid_media' = false;
+  /** `refused`: a non-retryable error, as for a revoked key or a missing scope. */
+  outage: false | 'down' | 'invalid_media' | 'refused' = false;
   verdicts = new Map<string, ModerationVerdict>();
   checks: { kind: 'text' | 'image'; content: string; req: ModerationRequest }[] = [];
   videos: { url: string; req: ModerationRequest }[] = [];
@@ -249,6 +250,7 @@ export class FakeSightGuard implements SightGuardGateway {
   }
   private verdict(kind: 'text' | 'image', content: string, req: ModerationRequest) {
     this.checks.push({ kind, content, req });
+    if (this.outage === 'refused') throw new Error('403 forbidden: missing scope');
     if (this.outage) throw new ModerationUnavailableError('down', this.outage === 'invalid_media');
     return this.verdicts.get(content) ?? { decision: 'allow' as const, categories: [] };
   }

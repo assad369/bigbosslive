@@ -563,6 +563,9 @@ the full contract.
   `AuditService.recordSystem`. The host is never evicted (their live is ended, `endReason:
   'moderation'`). In a PK, the opponent's violation applies to the opponent's own room. A host
   seat never gets a mute flag, because nothing could clear it.
+- Uploaded (post) videos are sent only with `SIGHTGUARD_VIDEO_ENABLED` (off; the key has no
+  `moderate:video`). Live-stream supervision is separate: it needs
+  `SIGHTGUARD_LIVEKIT_CONNECTION_ID`, unset in production for now.
 - Bans need `SIGHTGUARD_AUTO_BAN`, and staff are never auto-banned. Supervision start/end and
   video submits are `sightguard.*` jobs, so they never block or fail the user action.
 

@@ -19,21 +19,24 @@ service can't read is refused instead of published.
 | Live cover and background (`POST /v1/live`, `PATCH /v1/live/:id`) | `live_cover` | refused | **refused** |
 | Feed post images | `post_image` | refused | allowed |
 | DM images | `chat_media` | refused | allowed |
-| Feed post videos | `post_video` (async) | post removed after the check | allowed |
+| Feed post videos | `post_video` (async) | post removed after the check. **Off for now** (`SIGHTGUARD_VIDEO_ENABLED=false`): uploaded videos aren't sent | allowed |
 | Live chat | `live_chat` | refused | allowed (time budget `SIGHTGUARD_CHAT_TIMEOUT_MS`) |
 | Live title | `live_title` | refused | allowed |
 | Feed post text and comments | `post_text`, `comment` | refused | allowed |
 | Private messages | `private_chat` | refused | allowed |
-| Display name and bio | `username`, `bio` | refused | allowed |
+| Display name (signup and edits) and bio | `username`, `bio` | refused | allowed |
 | Live video, on-screen text and speech | `live_stream` | see below | stream continues |
 
-The local word filter (`modules/moderation`) still runs first.
+The local word filter (`modules/moderation`) still runs first. Live tags get the word filter only.
+
+A fail-closed check (avatar, live cover) that SightGuard refuses outright, for example over a
+revoked key or a missing scope, is treated like an outage: 503, and an error in the logs.
 
 A `review` decision publishes the content right away. If a moderator later rejects it in the
 SightGuard review queue, the `review.completed` webhook undoes it:
 
 - posts, comments, DMs and live chat messages are removed
-- an avatar or live cover is cleared, but only if it is still the one that was checked
+- an avatar, live cover or live title is reset, but only if it is still the one that was checked
 - a display name is reset to `Boss<shortId>` and a bio is cleared
 - the author is notified
 
@@ -41,6 +44,11 @@ Undoing works because every check sends a content ref as metadata, which SightGu
 on the webhook.
 
 ## Live streams
+
+Live-stream supervision is **off in production for now**: no LiveKit connection is set up in
+SightGuard, so `SIGHTGUARD_LIVEKIT_CONNECTION_ID` is unset, as in the sibling apps. Live chat,
+titles and covers are still checked. To turn it on, do setup step 3 and set the variable. The
+agent is billed by LiveKit Cloud as a participant.
 
 Going live registers the LiveKit room with SightGuard, and ending the live unregisters it. Both
 calls run as `sightguard.live` jobs with retries, so they never block or fail a live.
@@ -52,7 +60,7 @@ SightGuard's live agent joins as a hidden subscriber and escalates according to 
 | `warn` | in-room notice to the participant, plus an inbox notification |
 | `mute_track` | camera off (visual or on-screen text) or microphone off (speech), enforced on the SFU. A seated guest's seat flag is set too. |
 | `remove_participant` | the participant is removed and banned from that host's rooms for 30 minutes. If it is the host, the live is ended instead. |
-| `end_room` | the live ends with reason `moderation`. It also bans the user, but only with `SIGHTGUARD_AUTO_BAN=true` and `recommendBan` set. |
+| `end_room` | the live ends with reason `moderation`. It also bans the user, but only with `SIGHTGUARD_AUTO_BAN=true` and `recommendBan` set. A redelivery after the live already ended still applies the ban. |
 
 During a PK battle, the opponent's video is forwarded into the room. A violation by the
 opponent is applied to the opponent's own live.
@@ -62,11 +70,16 @@ auto-banned. Every automated action is in the audit log under `adminId: system`.
 
 ## Setup
 
-1. In the SightGuard dashboard, create the project **BigBoss Live** and an API key with the
-   scopes `moderate:image`, `moderate:text`, `moderate:video` and `live:write`.
-2. Under **Webhooks**, add `https://<api-host>/v1/webhooks/sightguard` with the events
+SightGuard runs at `https://sightguard-api.asadsoft.cloud`. Everything below can also be done
+through its admin API (`/auth/login`, then `/admin/tenants/:id/projects`, `/admin/projects/:id/keys`,
+`/webhooks` and `/livekit`).
+
+1. In the SightGuard dashboard, create the project **BigBoss Live** (slug `bigbosslive`) and an
+   API key with the scopes `moderate:image`, `moderate:text` and `live:write`. Add
+   `moderate:video` only when you turn on `SIGHTGUARD_VIDEO_ENABLED`.
+2. Under **Webhooks**, add `https://bigbossapi.asadsoft.cloud/v1/webhooks/sightguard` with the events
    `live.violation`, `video.completed` and `review.completed`. Copy the signing secret.
-3. Under **LiveKit**, add the LiveKit project with the same URL, key and secret as `LIVEKIT_*`.
+3. Optional, for live-stream supervision: under **LiveKit**, add the LiveKit project with the same URL, key and secret as `LIVEKIT_*`.
    - Set the room pattern to `^bb_[A-Za-z0-9]+_[0-9]+$`.
    - Leave auto-monitor **off**: BigBoss registers its rooms itself, and the pattern keeps other
      apps' rooms on a shared LiveKit project out.
@@ -76,13 +89,17 @@ auto-banned. Every automated action is in the audit log under `adminId: system`.
 5. Set these on every API and worker replica:
    ```
    SIGHTGUARD_ENABLED=true
-   SIGHTGUARD_API_URL=https://moderation-api.example.com
+   SIGHTGUARD_API_URL=https://sightguard-api.asadsoft.cloud
    SIGHTGUARD_API_KEY=sg_live_…
    SIGHTGUARD_WEBHOOK_SECRET=whsec_…
-   SIGHTGUARD_LIVEKIT_CONNECTION_ID=lkc_…
+   SIGHTGUARD_LIVEKIT_CONNECTION_ID=lkc_…   # optional: unset = live streams unsupervised
+   SIGHTGUARD_VIDEO_ENABLED=false   # uploaded-video checks; true needs moderate:video on the key
    ```
    Optional: `SIGHTGUARD_CHAT_TIMEOUT_MS` (default 300) and `SIGHTGUARD_AUTO_BAN` (default false).
-6. Tune thresholds per channel in the SightGuard dashboard (Policies). Changes apply within
+   Set them as runtime variables, not build variables, so the secrets stay out of the image.
+6. `post_text` has no built-in SightGuard default: set it to the `standard` preset under
+   Policies. The other channels work with their defaults.
+7. Tune thresholds per channel in the SightGuard dashboard (Policies). Changes apply within
    seconds, with no deploy.
 
 The server refuses to boot when `SIGHTGUARD_ENABLED=true` but the URL, key or secret is missing.
