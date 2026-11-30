@@ -52,6 +52,11 @@ export function socialRoutes(ctx: Ctx): Router {
       .json({ message: await chat.send(currentUser(req).uid, parseBody(req, sendMessageInput)) });
   });
 
+  r.post('/chat/messages/:id/unsend', async (req, res) => {
+    await chat.unsend(currentUser(req).uid, id(req));
+    res.status(204).end();
+  });
+
   r.delete('/chat/messages/:id', async (req, res) => {
     await chat.deleteMessage(currentUser(req).uid, id(req));
     res.status(204).end();

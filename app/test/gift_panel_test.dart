@@ -25,20 +25,22 @@ class _FakeLiveRepo implements LiveRepository {
       throw UnimplementedError('${invocation.memberName}');
 }
 
-MeUser _me({String? agencyId}) => MeUser.fromJson({
-  'id': 'me',
-  'shortId': '1',
-  'displayName': 'Me',
-  'agencyId': agencyId,
-  'wallet': {'diamonds': 500, 'agentStock': 0},
-  'levelProgress': {
-    'level': 1,
-    'points': 0,
-    'currentLevelPoints': 0,
-    'nextLevelPoints': 10,
-    'isMaxLevel': false,
-  },
-});
+MeUser _me({String? agencyId, bool giftSendBlocked = false}) =>
+    MeUser.fromJson({
+      'id': 'me',
+      'shortId': '1',
+      'displayName': 'Me',
+      'agencyId': agencyId,
+      'giftSendBlocked': giftSendBlocked,
+      'wallet': {'diamonds': 500, 'agentStock': 0},
+      'levelProgress': {
+        'level': 1,
+        'points': 0,
+        'currentLevelPoints': 0,
+        'nextLevelPoints': 10,
+        'isMaxLevel': false,
+      },
+    });
 
 class _FakeSession extends SessionController {
   @override
@@ -48,6 +50,11 @@ class _FakeSession extends SessionController {
 class _MemberSession extends SessionController {
   @override
   Future<MeUser?> build() async => _me(agencyId: 'a1');
+}
+
+class _LockedSession extends SessionController {
+  @override
+  Future<MeUser?> build() async => _me(giftSendBlocked: true);
 }
 
 /// The server refuses the gift because the account joined an agency meanwhile.
@@ -259,6 +266,35 @@ void main() {
     // Browsing still works.
     expect(find.text('Rose'), findsOneWidget);
   });
+
+  testWidgets(
+    'a user staff locked from gifting sees the lock instead of Send',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sessionProvider.overrideWith(_LockedSession.new),
+            giftsProvider.overrideWith((ref) async => const [_rose]),
+            liveRepo.overrideWithValue(_FakeLiveRepo(const [])),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: GiftPanel(
+                roomId: 'r1',
+                myUid: 'me',
+                hostId: 'host',
+                stage: [_user('host')],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Gifting locked'), findsOneWidget);
+      expect(find.text('Agency hosts can’t gift'), findsNothing);
+      expect(find.text('Send'), findsNothing);
+    },
+  );
 
   testWidgets('everyone else gets Send', (tester) async {
     await tester.pumpWidget(_panel(me: 'me', stage: [_user('host')]));

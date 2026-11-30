@@ -20,6 +20,7 @@ import {
   REPORT_TARGETS,
   ROOM_STATUSES,
   ROOM_TYPES,
+  HOST_TYPES,
   SHORT_ID_PATTERN,
   USER_STATUSES,
   WITHDRAWAL_STATUSES,
@@ -76,6 +77,7 @@ import { dayRangeQuery, transactionsQuery } from '../modules/games/games-stats.s
 import { rechargePackageInput } from '../modules/wallet/iap.service.js';
 import { toLiveRoom } from '../modules/live/live.presenter.js';
 import { resolveDeletionInput } from '../modules/users/deletion-requests.service.js';
+import { giftBlockInput } from '../modules/users/users.service.js';
 
 const idParams = z.object({ id: objectIdString });
 const gameParam = z.object({ gameId: z.string().regex(GAME_ID_PATTERN) });
@@ -875,6 +877,7 @@ export function adminRoutes(ctx: Ctx): Router {
         .object({
           user: z.string().trim().min(1).max(128).optional(),
           userId: z.string().trim().min(1).max(128).optional(),
+          hostType: z.enum(HOST_TYPES).nullish(),
         })
         .refine((b) => b.user ?? b.userId, 'user is required'),
     );
@@ -882,8 +885,12 @@ export function adminRoutes(ctx: Ctx): Router {
       oid(req),
       (body.user ?? body.userId)!,
       currentUser(req).uid,
+      body.hostType ?? null,
     );
-    await audit(req, 'agency.add_member', 'agency', parseParams(req, idParams).id, { userId: uid });
+    await audit(req, 'agency.add_member', 'agency', parseParams(req, idParams).id, {
+      userId: uid,
+      hostType: body.hostType ?? null,
+    });
     res.status(204).end();
   });
 
@@ -893,6 +900,17 @@ export function adminRoutes(ctx: Ctx): Router {
     if (!member || String(member.agencyId) !== id) throw notFound('Member');
     await s.agencies.removeMember(uid, currentUser(req).uid);
     await audit(req, 'agency.remove_member', 'agency', id, { uid });
+    res.status(204).end();
+  });
+
+  /** Video or audio host: sets the withdrawal rate. Staff only (hosts pick it when joining). */
+  r.put('/agencies/:id/members/:uid/host-type', can('agencies.manage'), async (req, res) => {
+    const { id, uid } = parseParams(req, idParams.extend({ uid: z.string().min(1).max(128) }));
+    const { hostType } = parseBody(req, z.object({ hostType: z.enum(HOST_TYPES) }));
+    const member = await ctx.col.agencyMembers.findOne({ userId: uid });
+    if (!member || String(member.agencyId) !== id) throw notFound('Member');
+    await s.agencies.setHostType(currentUser(req).uid, uid, hostType);
+    await audit(req, 'agency.member_host_type', 'agency', id, { uid, hostType });
     res.status(204).end();
   });
 
@@ -1209,6 +1227,21 @@ export function adminRoutes(ctx: Ctx): Router {
     const { uid } = parseParams(req, uidParam);
     await s.games.unblock(uid);
     await audit(req, 'user.games_unblock', 'user', uid);
+    res.status(204).end();
+  });
+
+  r.post('/users/:uid/gift-block', can('gifts.block'), async (req, res) => {
+    const { uid } = parseParams(req, uidParam);
+    const { reason } = parseBody(req, giftBlockInput);
+    const block = await s.users.blockGifting(uid, reason, currentUser(req).uid);
+    await audit(req, 'user.gift_block', 'user', uid, { reason });
+    res.json({ block });
+  });
+
+  r.delete('/users/:uid/gift-block', can('gifts.block'), async (req, res) => {
+    const { uid } = parseParams(req, uidParam);
+    await s.users.unblockGifting(uid);
+    await audit(req, 'user.gift_unblock', 'user', uid);
     res.status(204).end();
   });
 

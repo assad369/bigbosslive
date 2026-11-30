@@ -304,9 +304,9 @@ class _GiftPanelState extends ConsumerState<GiftPanel> {
     } on ApiException catch (e) {
       if (e.isNetwork) _unanswered = (intent: intent, key: key);
       if (!mounted) return;
-      if (e.code == agencyMemberGiftBlocked) {
-        // Joined an agency since this session loaded: pick up the membership so the panel
-        // shows why, and say it.
+      if (e.code == agencyMemberGiftBlocked || e.code == giftSendBlocked) {
+        // Joined an agency (or was locked by staff) since this session loaded: pick up the
+        // change so the panel shows why, and say it.
         showError(context, e);
         unawaited(ref.read(sessionProvider.notifier).refresh());
       } else if (e.code == 'receiver_not_in_room') {
@@ -346,8 +346,10 @@ class _GiftPanelState extends ConsumerState<GiftPanel> {
     final gifts = ref.watch(giftsProvider);
     final me = ref.watch(sessionProvider).value;
     final diamonds = me?.wallet.diamonds ?? 0;
-    // Agency hosts and agency admins earn gifts but can't send them (the server refuses).
-    final blocked = me?.profile.agencyId != null;
+    // Agency hosts and agency admins earn gifts but can't send them, and staff may lock anyone
+    // from gifting (the server refuses both).
+    final locked = me?.giftSendBlocked ?? false;
+    final blocked = locked || me?.profile.agencyId != null;
     final targets = _targets;
     final gift = _selected;
     // Keeps the receiver cap ([_cap]) loaded.
@@ -547,10 +549,10 @@ class _GiftPanelState extends ConsumerState<GiftPanel> {
                   const SizedBox(width: 12),
                   // No quantity to pick when nothing can be sent.
                   if (blocked)
-                    const Expanded(
+                    Expanded(
                       child: Align(
                         alignment: Alignment.centerRight,
-                        child: _GiftingBlocked(),
+                        child: _GiftingBlocked(locked: locked),
                       ),
                     )
                   else ...[
@@ -597,13 +599,21 @@ class _GiftPanelState extends ConsumerState<GiftPanel> {
 /// The server's refusal code for an agency member sending a gift.
 const agencyMemberGiftBlocked = 'agency_member_gift_blocked';
 
-/// In place of Send for agency members: why they can't gift.
+/// The server's refusal code for a user staff locked from gifting.
+const giftSendBlocked = 'gift_send_blocked';
+
+/// In place of Send for agency members and locked users: why they can't gift.
 class _GiftingBlocked extends StatelessWidget {
-  const _GiftingBlocked();
+  const _GiftingBlocked({required this.locked});
+
+  /// Staff locked this account; otherwise the agency rule applies.
+  final bool locked;
 
   @override
   Widget build(BuildContext context) => Tooltip(
-    message: 'Agency hosts receive gifts but can’t send them',
+    message: locked
+        ? 'Gifting is locked on your account. Contact support.'
+        : 'Agency hosts receive gifts but can’t send them',
     child: Container(
       height: 44,
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -612,17 +622,17 @@ class _GiftingBlocked extends StatelessWidget {
         borderRadius: BorderRadius.circular(22),
         border: Border.all(color: BBColors.champagneVeil),
       ),
-      child: const Row(
+      child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(Icons.lock_rounded, size: 16, color: BBColors.champagne),
-          SizedBox(width: 6),
+          const Icon(Icons.lock_rounded, size: 16, color: BBColors.champagne),
+          const SizedBox(width: 6),
           Flexible(
             child: Text(
-              'Agency hosts can’t gift',
+              locked ? 'Gifting locked' : 'Agency hosts can’t gift',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
+              style: const TextStyle(
                 color: BBColors.champagne,
                 fontSize: 12,
                 fontWeight: FontWeight.w600,

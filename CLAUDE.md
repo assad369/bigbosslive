@@ -76,15 +76,29 @@ cd app && flutter analyze && flutter test && dart format lib test
 - **Diamond amounts are shown without thousands separators** (`1234567`): `Fmt.diamonds` in
   the app, `diamonds()` / `<Money unit="diamonds">` in the admin (`StatCard plain`, since
   antd's `Statistic` regroups digits). `Fmt.full` / `num()` stay for stars, points and counts.
+- **Money is BDT (৳) only.** There is no USD anywhere: payouts (`amountBdt`) and package
+  fallback prices (`priceBdt`) are taka, shown with lakh grouping by `Fmt.bdt` in the app and
+  `bdt()` / `<Money unit="bdt">` in the admin (`৳1,00,000`). Store prices come from the store,
+  in the buyer's currency. Migration `2026-11-30-bdt-withdrawals` (`scripts/bdt-withdrawals.ts`)
+  moved old dollar figures to `legacyAmountUsd`, which the API never returns.
 - **Gift split:** receiver diamonds = cost − platform fee − agency fee. The platform fee
   (`economy.platformFeeRate`, 2% by default) applies to every receiver. Only a member of an
   active agency pays the agency fee, whose rate is capped by `economy.maxAgencyRate`, so a
   non-member loses the platform fee alone. The agency owner's commission is credited in the same
   transaction. PK scoring and broadcasts run *after* commit and must not fail the gift.
 - **Withdrawals** move diamonds out at request time (a hold). Rejection releases them. At most one
-  pending request per user (partial unique index). Any diamond can be withdrawn, bought ones
-  included, so `economy.diamondsPerUsd` must keep a withdrawn diamond worth less than a
-  recharged one.
+  pending request per user (partial unique index).
+  - **Agency hosts only** (an `agency_members` row; the owner isn't one): others get 403
+    `withdrawal_agency_only`, a member with no `hostType` 403 `withdrawal_host_type_missing`.
+  - **Whole lakhs:** `diamonds` must be a multiple of `economy.withdrawStepDiamonds` (100000),
+    else 400 `withdrawal_not_round`; `minWithdrawDiamonds` must itself be a whole step.
+  - **Rate per lakh by host type:** `economy.videoBdtPerLakh` (900) / `audioBdtPerLakh` (800).
+    `amountBdt = bdtPayout(diamonds, rate)` (shared, integer paisa, rounded down); the row
+    snapshots `bdtPerLakh` and `hostType`.
+  - One rule (`withdrawalTerms`) feeds both `GET /withdrawals/quote` (the app's Withdraw screen)
+    and the request, so they can't disagree. PayPal is gone (dollars); legacy rows keep it.
+  - Any diamond a host holds can be withdrawn, bought ones included, so the rates must keep a
+    withdrawn diamond worth far less than a recharged one.
 - **After commit:** side effects that must not run for a rolled-back write go through
   `onCommit(session, fn)` (`lib/after-commit.ts`). `WalletService` uses it to push seated
   users' new balances to their live room (`publishSeatBalances`).
@@ -111,6 +125,16 @@ cd app && flutter analyze && flutter test && dart format lib test
   `GiftsService.send` answers 403 `agency_member_gift_blocked` before anything is charged.
   The owner has no `agencyId` and still gifts. The app's gift panel shows the block, and the
   join flows say both rules first (`confirmAgencyJoin`).
+- **Host type** (`agency_members.hostType`, `video` | `audio`) sets the withdrawal rate. The
+  host picks it in `confirmAgencyJoin` (it returns the type) when applying (`hostType` on the
+  request, copied at approval) or accepting an invitation; staff pick it when adding a member.
+  Only platform staff change it (`PUT /admin/agencies/:id/members/:uid/host-type`, audited and
+  `agency_audit` `host_type_set`); owners and agency admins can't. Older apps send none, and
+  members from before have none: they can't withdraw until staff set it.
+- **Staff gift lock** (`users.giftBlock`, `gifts.block`: moderators and admins): `POST/DELETE
+  /admin/users/:uid/gift-block` (reason 3–200, audited `user.gift_block` / `gift_unblock`).
+  `GiftsService.send` answers 403 `gift_send_blocked` before anything is charged, and coin bag
+  release is refused too. Receiving is unaffected. `/me.giftSendBlocked` drives the gift panel.
 
 ## Tier packages (VIP / VVIP / Crown / King) & cosmetics
 
@@ -485,9 +509,11 @@ the full contract.
   withdrawals included, checks a date of birth or an age. Bump
   `CURRENT_TERMS_VERSION` and the app's `kTermsVersion` together
   (`app/test/legal_contract_test.dart`).
-- **Account deletion** (`UsersService.deleteAccount`) must keep what the dialog, the privacy
-  policy and `/delete-account` promise: profile fields, follows, blocks, posts, comments, likes
-  and sent DMs go now; the Firebase user and uploads go in the retried `users.erase` job.
+- **Account deletion** (`UsersService.deleteAccount`) must keep what the privacy policy and
+  `/delete-account` promise. The app has **no** delete button (the client removed it from
+  Settings and the Banned screen); users ask on link-web's form or by email, and staff resolve
+  it. `DELETE /me` stays for older builds. Profile fields, follows, blocks, posts, comments,
+  likes and sent DMs go now; the Firebase user and uploads go in the retried `users.erase` job.
   Ledger, gifts, withdrawals, reports and audit rows stay. A pending withdrawal blocks it (409).
   Banned users can delete (`requireAuth(ctx, { forDeletion: true })`). Media an
   urgent report points to is kept as evidence.
@@ -500,6 +526,13 @@ the full contract.
   (a DM is only copied for a participant). `concern` needs details and a client uuid.
 - **Inbox media:** a `text` message may not carry `mediaUrl`, and an image must be the sender's
   own upload in `CHAT_MEDIA_FOLDER`; otherwise it would skip the image check.
+- **Unsend** (`POST /chat/messages/:id/unsend`, `ChatService.unsend`): sender only (others
+  404), no time limit, a repeat is a no-op. It sets `messages.unsentAt`; `toChatMessage` then
+  sends `unsent: true` with no text or media, but the content stays in the DB so a later report
+  still snapshots it. The preview becomes "Message unsent" when it was the latest
+  (`conversations.lastMessage.id`, falling back to sender + time on older previews), and
+  `chat:message_unsent` goes to both. The unread count and a delivered push are left alone.
+  `DELETE /chat/messages/:id` is still "hide for me".
 - **Legal pages** live in link-web (`src/legal/`, operator details in `operator.ts`), linked
   from `/config/app` (`termsUrl`, `privacyUrl`, `communityGuidelinesUrl`, `childSafetyUrl`,
   `deleteAccountUrl`). They must stay true to the code: if a feature changes what is collected,

@@ -89,7 +89,7 @@ The app is in scope (Social category). In Policy → App content → Child safet
 
 ### Data safety
 
-Data is **encrypted in transit**. Users **can request deletion** (in the app and on the web).
+Data is **encrypted in transit**. Users **can request deletion** on the web (`/delete-account`, resolved by staff). The app has no delete button (the client removed it), which Play and the App Store may question at review.
 No data is used for advertising and none is sold.
 
 | Data type | Collected | Shared (third party) | Purpose | Optional? |

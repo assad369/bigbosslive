@@ -16,6 +16,7 @@ import {
   agencyMemberGiftBlocked,
   badRequest,
   forbidden,
+  giftSendBlocked,
   isDuplicateKeyError,
   notFound,
   receiverNotInRoom,
@@ -177,6 +178,7 @@ export class GiftsService {
     const sender = await this.ctx.services.users.get(senderId);
     // Agency members (never the owner, who has no `agencyId`) receive gifts only.
     if (sender.agencyId) throw agencyMemberGiftBlocked();
+    if (sender.giftBlock) throw giftSendBlocked();
     if (gift.vipTierRequired > activeVipTier(sender.vip, this.ctx.clock.now())) {
       throw forbidden(
         `This gift requires ${vipTierLabel(gift.vipTierRequired) ?? `tier ${gift.vipTierRequired}`}`,

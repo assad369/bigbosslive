@@ -28,8 +28,21 @@ abstract final class Fmt {
     return d == null ? key : _monthYear.format(d);
   }
 
-  static String usd(num n) =>
-      NumberFormat.simpleCurrency(name: 'USD').format(n);
+  static final _takaWhole = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '৳',
+    decimalDigits: 0,
+  );
+  static final _takaPaisa = NumberFormat.currency(
+    locale: 'en_IN',
+    symbol: '৳',
+    decimalDigits: 2,
+  );
+
+  /// Taka with lakh grouping: "৳1,00,000", or "৳1,234.50" when there are paisa. The app's
+  /// only money unit (payouts and package fallback prices).
+  static String bdt(num n) =>
+      (n == n.roundToDouble() ? _takaWhole : _takaPaisa).format(n);
 
   /// `mm:ss`, or `h:mm:ss` from an hour.
   static String clock(int seconds) {

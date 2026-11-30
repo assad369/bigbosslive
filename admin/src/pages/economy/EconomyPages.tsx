@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   Alert,
+  App,
   Avatar,
   Button,
   Card,
@@ -20,10 +21,10 @@ import {
   Typography,
 } from 'antd';
 import { DownloadOutlined, PlusOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import type { Dayjs } from 'dayjs';
 import { get, send } from '../../lib/api';
-import { ago, dateTime, diamonds, downloadCsv, duration, money, pct } from '../../lib/format';
+import { ago, bdt, dateTime, diamonds, downloadCsv, duration, pct } from '../../lib/format';
 import {
   ActionButton,
   FilterBar,
@@ -341,7 +342,10 @@ interface WithdrawalRow {
   user: Brief | null;
   userId: string;
   diamonds: number;
-  amountUsd: number;
+  /** Null on requests made before payouts were in taka. */
+  amountBdt: number | null;
+  bdtPerLakh: number | null;
+  hostType: 'video' | 'audio' | null;
   method: string;
   account: Record<string, string>;
   status: string;
@@ -363,7 +367,7 @@ export function WithdrawalsPage() {
     <>
       <PageHeader
         title="Withdrawals"
-        subtitle="Diamonds are held when a request is made and returned if it is rejected"
+        subtitle="Agency hosts withdraw in whole lakhs, paid in taka at their host type's rate. Diamonds are held when a request is made and returned if it is rejected"
         extra={
           <Button
             icon={<DownloadOutlined />}
@@ -375,7 +379,9 @@ export function WithdrawalsPage() {
                   id: r._id,
                   user: r.user?.shortId ?? r.userId,
                   diamonds: r.diamonds,
-                  usd: r.amountUsd,
+                  bdt: r.amountBdt,
+                  bdtPerLakh: r.bdtPerLakh,
+                  hostType: r.hostType,
                   method: r.method,
                   ...r.account,
                   status: r.status,
@@ -408,11 +414,11 @@ export function WithdrawalsPage() {
         }
         onData={setRows}
         footer={(d) => {
-          const pending = d?.pending as { diamonds: number; usd: number } | undefined;
+          const pending = d?.pending as { diamonds: number; bdt: number } | undefined;
           return pending ? (
             <Typography.Text>
               Pending queue: <b>{diamonds(pending.diamonds)}</b> diamonds ·{' '}
-              <b>{money(pending.usd)}</b>
+              <b>{bdt(pending.bdt)}</b>
             </Typography.Text>
           ) : null;
         }}
@@ -431,9 +437,21 @@ export function WithdrawalsPage() {
           },
           {
             title: 'Payout',
-            dataIndex: 'amountUsd',
+            key: 'payout',
             align: 'right',
-            render: (u: number) => <Money value={u} unit="usd" />,
+            render: (_, w) => (
+              <div>
+                <Money value={w.amountBdt} unit="bdt" />
+                {w.bdtPerLakh !== null && (
+                  <div style={{ fontSize: 12 }}>
+                    <Typography.Text type="secondary">
+                      {w.hostType ? `${w.hostType} host · ` : ''}
+                      {bdt(w.bdtPerLakh)}/lakh
+                    </Typography.Text>
+                  </div>
+                )}
+              </div>
+            ),
           },
           {
             title: 'Method',
@@ -627,10 +645,19 @@ export function AgenciesPage() {
   );
 }
 
+type HostType = 'video' | 'audio';
+
+const HOST_TYPE_OPTIONS = [
+  { value: 'video', label: 'Video host' },
+  { value: 'audio', label: 'Audio host' },
+];
+
 interface AgencyMemberRow {
   user: Brief | null;
   role: 'host' | 'admin';
   locked: boolean;
+  /** Sets the withdrawal rate; null (older members) can't withdraw until set here. */
+  hostType: HostType | null;
   dailyTargetMinutes: number | null;
   joinedAt: string;
   periodDiamonds: number;
@@ -675,10 +702,48 @@ const AUDIT_LABELS: Record<string, string> = {
   host_left: 'Host left',
   host_locked: 'Host locked',
   host_unlocked: 'Host unlocked',
+  host_type_set: 'Host type set',
   admin_promoted: 'Made agency admin',
   admin_demoted: 'Agency admin removed',
   target_updated: 'Daily target set',
 };
+
+/** Staff set a host's type (video / audio), which sets their withdrawal rate. */
+function HostTypeSelect({
+  agencyId,
+  uid,
+  value,
+  invalidate,
+}: {
+  agencyId: string;
+  uid: string;
+  value: HostType | null;
+  invalidate: QueryKey[];
+}) {
+  const { message } = App.useApp();
+  const qc = useQueryClient();
+  const m = useMutation({
+    mutationFn: (hostType: HostType) =>
+      send('put', `/admin/agencies/${agencyId}/members/${uid}/host-type`, { hostType }),
+    onSuccess: async () => {
+      message.success('Host type saved');
+      await Promise.all(invalidate.map((k) => qc.invalidateQueries({ queryKey: k })));
+    },
+    onError: (err: Error) => message.error(err.message),
+  });
+  return (
+    <Select<HostType>
+      size="small"
+      style={{ width: 130 }}
+      placeholder="Not set"
+      status={value ? undefined : 'warning'}
+      value={value ?? undefined}
+      loading={m.isPending}
+      options={HOST_TYPE_OPTIONS}
+      onChange={(v) => m.mutate(v)}
+    />
+  );
+}
 
 export function AgencyDetailPage() {
   const { id = '' } = useParams();
@@ -779,6 +844,21 @@ export function AgencyDetailPage() {
               ),
             },
             {
+              title: 'Host type',
+              key: 'ht',
+              render: (_, m) =>
+                m.user ? (
+                  <HostTypeSelect
+                    agencyId={id}
+                    uid={m.user.id}
+                    value={m.hostType}
+                    invalidate={inv}
+                  />
+                ) : (
+                  '—'
+                ),
+            },
+            {
               title: 'Diamonds',
               dataIndex: 'periodDiamonds',
               align: 'right',
@@ -866,7 +946,7 @@ export function AgencyDetailPage() {
           ]}
         />
       </Card>
-      <FormModal<{ user: string }>
+      <FormModal<{ user: string; hostType: HostType }>
         open={addOpen}
         title="Add host"
         onClose={() => setAddOpen(false)}
@@ -874,14 +954,24 @@ export function AgencyDetailPage() {
         submit={(v) => send('post', `/admin/agencies/${id}/members`, v)}
       >
         {() => (
-          <Form.Item
-            name="user"
-            label="Host short ID"
-            extra="Staff can add a host directly. Owners invite hosts from the app instead."
-            rules={[{ required: true, message: 'Enter the host’s short ID' }]}
-          >
-            <UserPicker warnIfInAgency />
-          </Form.Item>
+          <>
+            <Form.Item
+              name="user"
+              label="Host short ID"
+              extra="Staff can add a host directly. Owners invite hosts from the app instead."
+              rules={[{ required: true, message: 'Enter the host’s short ID' }]}
+            >
+              <UserPicker warnIfInAgency />
+            </Form.Item>
+            <Form.Item
+              name="hostType"
+              label="Host type"
+              extra="Sets the withdrawal rate per lakh diamonds."
+              rules={[{ required: true, message: 'Pick video or audio' }]}
+            >
+              <Select options={HOST_TYPE_OPTIONS} />
+            </Form.Item>
+          </>
         )}
       </FormModal>
       <FormModal<{ name: string; commissionRate: number; logoUrl: string | null }>

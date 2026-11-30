@@ -1323,7 +1323,11 @@ paths:
       }
     post:
       tags: [Economy]
-      summary: Request a diamond withdrawal (diamonds are held immediately)
+      summary: >-
+        Request a diamond withdrawal, paid in BDT (diamonds are held immediately). Agency hosts
+        only (403 withdrawal_agency_only / withdrawal_host_type_missing); whole multiples of
+        economy.withdrawStepDiamonds (400 withdrawal_not_round). Returns amountBdt, bdtPerLakh
+        and hostType.
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         {
@@ -1338,7 +1342,7 @@ paths:
                       properties:
                         {
                           diamonds: { type: integer },
-                          method: { type: string, enum: [bank, mobile_wallet, paypal, other] },
+                          method: { type: string, enum: [bank, mobile_wallet, other] },
                           account: { type: object, additionalProperties: { type: string } },
                         },
                     },
@@ -1347,6 +1351,13 @@ paths:
         }
       responses:
         { '201': { description: Created }, '409': { $ref: '#/components/responses/Error' } }
+  /v1/withdrawals/quote:
+    get:
+      {
+        tags: [Economy],
+        summary: 'My withdrawal terms: { refusal, hostType, bdtPerLakh, stepDiamonds, minDiamonds, maxDiamonds }',
+        responses: { '200': { description: OK } },
+      }
   /v1/agencies:
     get:
       {
@@ -1367,7 +1378,7 @@ paths:
     get:
       {
         tags: [Economy],
-        summary: 'My agency membership (agency, role, locked, joinedAt) or null',
+        summary: 'My agency membership (agency, role, locked, hostType, joinedAt) or null',
         responses: { '200': { description: OK } },
       }
   /v1/agencies/invitations:
@@ -1381,7 +1392,7 @@ paths:
     post:
       {
         tags: [Economy],
-        summary: 'Accept or decline an invitation ({ accept }); accepting joins the agency',
+        summary: 'Accept or decline an invitation ({ accept, hostType: video|audio }); accepting joins the agency',
         parameters: [{ $ref: '#/components/parameters/Id' }],
         responses:
           {
@@ -1393,7 +1404,7 @@ paths:
     post:
       {
         tags: [Economy],
-        summary: 'Apply to an agency',
+        summary: 'Apply to an agency ({ hostType: video|audio }, optional for older apps)',
         parameters: [{ $ref: '#/components/parameters/Id' }],
         responses: { '202': { description: Applied } },
       }
@@ -1668,6 +1679,14 @@ paths:
             },
         }
       responses: { '201': { description: Sent }, '403': { $ref: '#/components/responses/Error' } }
+  /v1/chat/messages/{id}/unsend:
+    post:
+      {
+        tags: [Social],
+        summary: 'Unsend my message: both sides see a placeholder (404 unless I sent it)',
+        parameters: [{ $ref: '#/components/parameters/Id' }],
+        responses: { '204': { $ref: '#/components/responses/NoContent' } },
+      }
   /v1/chat/messages/{id}:
     delete:
       {
@@ -1891,6 +1910,18 @@ paths:
       {
         tags: [Admin],
         summary: 'Unlock a host the owner locked (agencies.manage)',
+        parameters:
+          [
+            { $ref: '#/components/parameters/Id' },
+            { name: uid, in: path, required: true, schema: { type: string } },
+          ],
+        responses: { '204': { $ref: '#/components/responses/NoContent' } },
+      }
+  /v1/admin/agencies/{id}/members/{uid}/host-type:
+    put:
+      {
+        tags: [Admin],
+        summary: "Set a host's type { hostType: video|audio }, which sets their withdrawal rate (agencies.manage)",
         parameters:
           [
             { $ref: '#/components/parameters/Id' },
@@ -2178,6 +2209,19 @@ paths:
         tags: [Admin],
         summary: 'Unblock (games.block)',
         responses: { '204': { description: Unblocked } },
+      }
+  /v1/admin/users/{uid}/gift-block:
+    post:
+      {
+        tags: [Admin],
+        summary: 'Lock from sending gifts and releasing coin bags, { reason } (gifts.block)',
+        responses: { '200': { description: OK } },
+      }
+    delete:
+      {
+        tags: [Admin],
+        summary: 'Unlock gifting (gifts.block)',
+        responses: { '204': { description: Unlocked } },
       }
   /v1/admin/config/{key}:
     put:

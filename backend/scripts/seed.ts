@@ -125,12 +125,13 @@ await withDb(async (db) => {
   }
 
   // Store packages (SKUs must match Play Console / App Store Connect product ids).
+  // Prices in BDT: shown only when the store price can't load.
   const packages = [
-    [100, 0, 0.99],
-    [520, 20, 4.99],
-    [1100, 100, 9.99],
-    [5800, 800, 49.99],
-    [12000, 2000, 99.99],
+    [100, 0, 120],
+    [520, 20, 600],
+    [1100, 100, 1200],
+    [5800, 800, 6000],
+    [12000, 2000, 12000],
   ] as const;
   for (const [i, [diamonds, bonus, price]] of packages.entries()) {
     await db.col.rechargePackages.updateOne(
@@ -141,7 +142,7 @@ await withDb(async (db) => {
           sku: `diamonds_${diamonds}`,
           diamonds,
           bonusDiamonds: bonus,
-          priceUsd: price,
+          priceBdt: price,
           active: true,
           sortOrder: i,
         },

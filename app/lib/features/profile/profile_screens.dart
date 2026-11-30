@@ -17,7 +17,6 @@ import '../../core/utils/format.dart';
 import '../../core/widgets/wallet_balance.dart';
 import '../../core/widgets/widgets.dart';
 import '../../models/models.dart';
-import '../legal/delete_account.dart';
 import '../store/tier_packages_screen.dart';
 import 'birthday_tile.dart';
 
@@ -1009,20 +1008,6 @@ class SettingsScreen extends ConsumerWidget {
             onTap: () async {
               await ref.read(sessionProvider.notifier).signOut();
             },
-          ),
-          ListTile(
-            leading: const Icon(
-              Icons.delete_forever_outlined,
-              color: BBColors.danger,
-            ),
-            title: const Text(
-              'Delete account',
-              style: TextStyle(color: BBColors.danger),
-            ),
-            subtitle: const Text(
-              'Permanently deletes your account and your content',
-            ),
-            onTap: () => confirmDeleteAccount(context, ref),
           ),
           if (version != null)
             Padding(

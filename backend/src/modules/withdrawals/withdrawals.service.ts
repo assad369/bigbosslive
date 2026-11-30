@@ -1,19 +1,15 @@
 import { ObjectId, type Filter } from 'mongodb';
 import { z } from 'zod';
-import type { WithdrawalStatus } from '@bigboss/shared';
+import { bdtPayout, LAKH, type HostType, type WithdrawalStatus } from '@bigboss/shared';
 import type { Ctx } from '../../context.js';
 import type { WithdrawalDoc } from '../../db/schema.js';
-import {
-  badRequest,
-  conflict,
-  forbidden,
-  isDuplicateKeyError,
-  notFound,
-} from '../../lib/errors.js';
+import { AppError, conflict, forbidden, isDuplicateKeyError, notFound } from '../../lib/errors.js';
+import type { ConfigValue } from '../config/config.service.js';
 
 export const withdrawalInput = z.object({
   diamonds: z.number().int().positive(),
-  method: z.enum(['bank', 'mobile_wallet', 'paypal', 'other']),
+  // PayPal pays in dollars: payouts are in taka only, so new requests can't pick it.
+  method: z.enum(['bank', 'mobile_wallet', 'other']),
   account: z
     .record(z.string().min(1).max(40), z.string().trim().min(1).max(200))
     .refine(
@@ -22,36 +18,159 @@ export const withdrawalInput = z.object({
     ),
 });
 
+/** The legacy dollar figure stays in the database only. */
+const HIDE_LEGACY = { legacyAmountUsd: 0 } as const;
+
+/** Why a user may not withdraw right now (any amount). */
+export interface WithdrawalRefusal {
+  code: 'withdrawals_disabled' | 'withdrawal_agency_only' | 'withdrawal_host_type_missing';
+  message: string;
+}
+
+/** Everything the Withdraw screen needs before the user picks an amount. */
+export interface WithdrawalQuote {
+  refusal: WithdrawalRefusal | null;
+  hostType: HostType | null;
+  /** BDT per lakh diamonds for this host; null when they can't withdraw. */
+  bdtPerLakh: number | null;
+  stepDiamonds: number;
+  minDiamonds: number;
+  /** The largest whole-step amount the balance covers (0 below the minimum). */
+  maxDiamonds: number;
+}
+
 /**
- * Diamond withdrawals. Requesting moves the diamonds out of the balance immediately (a "hold"), so
+ * Who may withdraw and at what rate: agency hosts only, priced by their host type. Pure, so the
+ * quote the app shows and the request can't disagree.
+ */
+export function withdrawalTerms(
+  input: {
+    enabled: boolean;
+    agencyMember: boolean;
+    hostType: HostType | null;
+    balance: number;
+  },
+  economy: Pick<
+    ConfigValue<'economy'>,
+    'videoBdtPerLakh' | 'audioBdtPerLakh' | 'withdrawStepDiamonds' | 'minWithdrawDiamonds'
+  >,
+): WithdrawalQuote {
+  const step = economy.withdrawStepDiamonds;
+  const min = economy.minWithdrawDiamonds;
+  const fits = Math.floor(input.balance / step) * step;
+  let refusal: WithdrawalRefusal | null = null;
+  if (!input.enabled)
+    refusal = { code: 'withdrawals_disabled', message: 'Withdrawals are temporarily disabled' };
+  else if (!input.agencyMember)
+    refusal = { code: 'withdrawal_agency_only', message: 'Only agency hosts can withdraw' };
+  else if (!input.hostType)
+    refusal = {
+      code: 'withdrawal_host_type_missing',
+      message: 'Your host type (video or audio) is not set yet. Please contact support.',
+    };
+  const hostType = input.agencyMember ? input.hostType : null;
+  let bdtPerLakh: number | null = null;
+  if (!refusal)
+    bdtPerLakh = hostType === 'video' ? economy.videoBdtPerLakh : economy.audioBdtPerLakh;
+  return {
+    refusal,
+    hostType,
+    bdtPerLakh,
+    stepDiamonds: step,
+    minDiamonds: min,
+    maxDiamonds: fits >= min ? fits : 0,
+  };
+}
+
+/** `৳1,23,456.50` (lakh grouping; whole taka without decimals). */
+export function formatBdt(amount: number): string {
+  const whole = Number.isInteger(amount);
+  const n = amount.toLocaleString('en-IN', {
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
+  return '৳' + n;
+}
+
+/**
+ * Diamond withdrawals, paid in BDT. Only agency hosts withdraw, in whole steps of
+ * `economy.withdrawStepDiamonds` (1 lakh), at their host type's rate per lakh. Requesting moves the diamonds out of the balance immediately (a "hold"), so
  * a user can never spend or double-withdraw diamonds under review. Rejection releases the hold;
  * approval and payout only change status. At most one pending request per user.
  */
 export class WithdrawalsService {
   constructor(private readonly ctx: Ctx) {}
 
+  /** The caller's withdrawal terms (`GET /withdrawals/quote`). */
+  async quote(uid: string): Promise<WithdrawalQuote> {
+    const [features, economy, user] = await Promise.all([
+      this.ctx.services.config.get('features'),
+      this.ctx.services.config.get('economy'),
+      this.ctx.services.users.get(uid),
+    ]);
+    const member = user.agencyId
+      ? await this.ctx.col.agencyMembers.findOne(
+          { agencyId: user.agencyId, userId: uid },
+          { projection: { hostType: 1 } },
+        )
+      : null;
+    return withdrawalTerms(
+      {
+        enabled: features.withdrawalsEnabled,
+        agencyMember: Boolean(member),
+        hostType: member?.hostType ?? null,
+        balance: user.wallet.diamonds,
+      },
+      economy,
+    );
+  }
+
   async request(
     uid: string,
     rawKey: string,
     input: z.infer<typeof withdrawalInput>,
   ): Promise<WithdrawalDoc> {
-    const [features, economy] = await Promise.all([
-      this.ctx.services.config.get('features'),
+    const idempotencyKey = `${uid}:${rawKey}`;
+    // A retry returns the original, even if the terms changed since.
+    const existing = await this.ctx.col.withdrawals.findOne(
+      { idempotencyKey },
+      { projection: HIDE_LEGACY },
+    );
+    if (existing) return existing;
+
+    const [terms, economy] = await Promise.all([
+      this.quote(uid),
       this.ctx.services.config.get('economy'),
     ]);
-    if (!features.withdrawalsEnabled) throw forbidden('Withdrawals are temporarily disabled');
+    if (terms.refusal) {
+      if (terms.refusal.code === 'withdrawals_disabled') throw forbidden(terms.refusal.message);
+      throw new AppError(403, terms.refusal.code, terms.refusal.message);
+    }
+    const step = economy.withdrawStepDiamonds;
+    if (input.diamonds % step !== 0) {
+      const lakhs = step / LAKH;
+      const hint = Number.isInteger(lakhs) ? ' (' + lakhs + ' lakh)' : '';
+      throw new AppError(
+        400,
+        'withdrawal_not_round',
+        'Withdrawals must be whole multiples of ' + step + ' diamonds' + hint,
+      );
+    }
     if (input.diamonds < economy.minWithdrawDiamonds)
-      throw badRequest(`Minimum withdrawal is ${economy.minWithdrawDiamonds} diamonds`);
-
-    const idempotencyKey = `${uid}:${rawKey}`;
-    const existing = await this.ctx.col.withdrawals.findOne({ idempotencyKey });
-    if (existing) return existing;
+      throw new AppError(
+        400,
+        'withdrawal_below_min',
+        'Minimum withdrawal is ' + economy.minWithdrawDiamonds + ' diamonds',
+      );
+    const bdtPerLakh = terms.bdtPerLakh!;
 
     const doc: WithdrawalDoc = {
       _id: new ObjectId(),
       userId: uid,
       diamonds: input.diamonds,
-      amountUsd: Math.floor((input.diamonds / economy.diamondsPerUsd) * 100) / 100,
+      amountBdt: bdtPayout(input.diamonds, bdtPerLakh),
+      bdtPerLakh,
+      hostType: terms.hostType,
       method: input.method,
       account: input.account,
       status: 'pending',
@@ -74,7 +193,10 @@ export class WithdrawalsService {
       });
     } catch (err) {
       if (isDuplicateKeyError(err)) {
-        const raced = await this.ctx.col.withdrawals.findOne({ idempotencyKey });
+        const raced = await this.ctx.col.withdrawals.findOne(
+          { idempotencyKey },
+          { projection: HIDE_LEGACY },
+        );
         if (raced) return raced;
         throw conflict('You already have a pending withdrawal', 'withdrawal_pending');
       }
@@ -85,7 +207,7 @@ export class WithdrawalsService {
 
   async mine(uid: string, limit = 50) {
     return this.ctx.col.withdrawals
-      .find({ userId: uid }, { projection: { account: 0 } })
+      .find({ userId: uid }, { projection: { account: 0, ...HIDE_LEGACY } })
       .sort({ createdAt: -1 })
       .limit(limit)
       .toArray();
@@ -97,16 +219,16 @@ export class WithdrawalsService {
     if (filter.uid) q.userId = filter.uid;
     const [items, total, pendingSum] = await Promise.all([
       this.ctx.col.withdrawals
-        .find(q)
+        .find(q, { projection: HIDE_LEGACY })
         .sort({ createdAt: -1 })
         .skip((page - 1) * pageSize)
         .limit(pageSize)
         .toArray(),
       this.ctx.col.withdrawals.countDocuments(q),
       this.ctx.col.withdrawals
-        .aggregate<{ diamonds: number; usd: number }>([
+        .aggregate<{ diamonds: number; bdt: number }>([
           { $match: { status: 'pending' } },
-          { $group: { _id: null, diamonds: { $sum: '$diamonds' }, usd: { $sum: '$amountUsd' } } },
+          { $group: { _id: null, diamonds: { $sum: '$diamonds' }, bdt: { $sum: '$amountBdt' } } },
         ])
         .toArray(),
     ]);
@@ -116,7 +238,10 @@ export class WithdrawalsService {
       total,
       page,
       pageSize,
-      pending: { diamonds: pendingSum[0]?.diamonds ?? 0, usd: pendingSum[0]?.usd ?? 0 },
+      pending: {
+        diamonds: pendingSum[0]?.diamonds ?? 0,
+        bdt: Math.round((pendingSum[0]?.bdt ?? 0) * 100) / 100,
+      },
     };
   }
 
@@ -132,7 +257,7 @@ export class WithdrawalsService {
         const w = await this.ctx.col.withdrawals.findOneAndUpdate(
           { _id: id, status: { $in: ['pending', 'approved'] } },
           { $set: { status: 'rejected', note, reviewedBy: adminId, reviewedAt: now } },
-          { session, returnDocument: 'after' },
+          { session, returnDocument: 'after', projection: HIDE_LEGACY },
         );
         if (!w) throw notFound('Reviewable withdrawal');
         await this.ctx.services.wallet.credit(session, {
@@ -152,7 +277,7 @@ export class WithdrawalsService {
     const w = await this.ctx.col.withdrawals.findOneAndUpdate(
       { _id: id, status: from },
       { $set: { status: to, note, reviewedBy: adminId, reviewedAt: now } },
-      { returnDocument: 'after' },
+      { returnDocument: 'after', projection: HIDE_LEGACY },
     );
     if (!w) throw notFound(`Withdrawal in status "${from}"`);
     await this.notify(w);
@@ -163,7 +288,10 @@ export class WithdrawalsService {
     const copy: Record<WithdrawalStatus, string> = {
       pending: 'Your withdrawal is under review',
       approved: 'Your withdrawal was approved and will be paid soon',
-      paid: `Your withdrawal of $${w.amountUsd.toFixed(2)} has been paid`,
+      paid:
+        w.amountBdt === null
+          ? 'Your withdrawal has been paid'
+          : 'Your withdrawal of ' + formatBdt(w.amountBdt) + ' has been paid',
       rejected: `Your withdrawal was declined${w.note ? `: ${w.note}` : ''}. Diamonds were returned.`,
     };
     await this.ctx.services.notifications

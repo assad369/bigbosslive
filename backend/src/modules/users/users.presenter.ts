@@ -161,6 +161,7 @@ export function toMeUser(
     moderation,
     birthday: u.birthday?.toISOString() ?? null,
     needsConsent: needsConsent(u),
+    giftSendBlocked: Boolean(u.giftBlock),
   };
 }
 

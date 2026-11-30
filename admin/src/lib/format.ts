@@ -5,7 +5,12 @@ dayjs.extend(relativeTime);
 
 const nf = new Intl.NumberFormat('en-US');
 const compact = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
-const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+/** Taka with lakh grouping (1,00,000), whole amounts without decimals. */
+const takaWhole = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 0 });
+const takaPaisa = new Intl.NumberFormat('en-IN', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
 
 export const num = (n: number | null | undefined) =>
   n === null || n === undefined ? '—' : nf.format(n);
@@ -14,8 +19,11 @@ export const diamonds = (n: number | null | undefined) =>
   n === null || n === undefined ? '—' : String(Math.round(n));
 export const short = (n: number | null | undefined) =>
   n === null || n === undefined ? '—' : compact.format(n);
-export const money = (n: number | null | undefined) =>
-  n === null || n === undefined ? '—' : usd.format(n);
+/** BDT: `৳1,00,000` or `৳1,234.50`. The only money unit (payouts, package prices). */
+export const bdt = (n: number | null | undefined) =>
+  n === null || n === undefined
+    ? '—'
+    : `৳${(Number.isInteger(n) ? takaWhole : takaPaisa).format(n)}`;
 export const pct = (n: number | null | undefined, digits = 1) =>
   n === null || n === undefined ? '—' : `${(n * 100).toFixed(digits)}%`;
 

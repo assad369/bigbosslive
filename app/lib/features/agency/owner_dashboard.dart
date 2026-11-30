@@ -1104,6 +1104,7 @@ const _auditLabels = {
   'host_left': 'Left the agency',
   'host_locked': 'Locked a host',
   'host_unlocked': 'Host unlocked by support',
+  'host_type_set': 'Host type set by support',
   'admin_promoted': 'Made an agency admin',
   'admin_demoted': 'Removed an agency admin',
   'target_updated': 'Set a daily target',

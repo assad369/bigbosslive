@@ -36,7 +36,10 @@ class _InboxScreenState extends ConsumerState<InboxScreen> {
         .read(socketProvider)
         .events
         .where(
-          (e) => e.name == 'chat:message' || e.name == 'chat:message_removed',
+          (e) =>
+              e.name == 'chat:message' ||
+              e.name == 'chat:message_removed' ||
+              e.name == 'chat:message_unsent',
         )
         .map((e) => e.data)
         // Keep the rows on screen; only the order and previews change.
@@ -207,6 +210,15 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
         }),
       )
       ..add(
+        // The sender unsent a message (here or on another device): show the placeholder.
+        socket.on('chat:message_unsent').listen((data) {
+          if (!mounted || data['conversationId'] != widget.conversationId) {
+            return;
+          }
+          _markUnsent(data['messageId'] as String?);
+        }),
+      )
+      ..add(
         socket.on('chat:typing').listen((data) {
           if (!mounted || data['conversationId'] != widget.conversationId) {
             return;
@@ -345,6 +357,44 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     setState(() => _messages.removeWhere((x) => x.id == m.id));
   }
 
+  void _markUnsent(String? id) {
+    final i = _messages.indexWhere((x) => x.id == id);
+    if (i < 0 || _messages[i].unsent) return;
+    setState(() => _messages[i] = _messages[i].asUnsent());
+  }
+
+  Future<void> _unsend(ChatMessage m) async {
+    final ok =
+        await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Unsend message?'),
+            content: const Text(
+              'It will be removed for both of you, and they will see that you '
+              'unsent a message. A notification they already got can’t be taken back.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Unsend'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!ok || !mounted) return;
+    try {
+      await ref.read(socialRepo).unsend(m.id);
+      _markUnsent(m.id);
+    } catch (e) {
+      if (mounted) showError(context, e);
+    }
+  }
+
   Future<void> _pickImage() async {
     try {
       final x = await ImagePicker().pickImage(
@@ -400,6 +450,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
             mine: m.senderId == _me,
             onRetry: m.failed ? () => _retry(m) : null,
             onDiscard: m.failed ? () => _discard(m) : null,
+            onUnsend: () => _unsend(m),
           );
         },
       ),
@@ -542,11 +593,13 @@ class _Bubble extends StatelessWidget {
     required this.mine,
     this.onRetry,
     this.onDiscard,
+    this.onUnsend,
   });
   final ChatMessage message;
   final bool mine;
   final VoidCallback? onRetry;
   final VoidCallback? onDiscard;
+  final VoidCallback? onUnsend;
 
   @override
   Widget build(BuildContext context) {
@@ -602,7 +655,8 @@ class _Bubble extends StatelessWidget {
     }
   }
 
-  /// Copy, view, save and report. Unsent messages keep their own Retry / Delete.
+  /// Copy, view, save, unsend and report. Messages that failed to send keep their own
+  /// Retry / Delete; an unsent placeholder offers only Report (to the recipient).
   Future<void> _menu(BuildContext context) async {
     final media = message.mediaUrl != null;
     final what = _isVideo ? 'video' : 'photo';
@@ -629,6 +683,12 @@ class _Bubble extends StatelessWidget {
                 onTap: () => ctx.pop('save'),
               ),
             ],
+            if (mine && !message.unsent && onUnsend != null)
+              ListTile(
+                leading: const Icon(Icons.undo_rounded),
+                title: const Text('Unsend'),
+                onTap: () => ctx.pop('unsend'),
+              ),
             if (!mine)
               ListTile(
                 leading: const Icon(Icons.flag_outlined),
@@ -648,6 +708,8 @@ class _Bubble extends StatelessWidget {
         _view(context);
       case 'save':
         await _save(context);
+      case 'unsend':
+        onUnsend?.call();
       case 'report':
         await ReportSheet.show(context, targetType: 'dm', targetId: message.id);
     }
@@ -676,42 +738,71 @@ class _Bubble extends StatelessWidget {
   Widget _bubble(BuildContext context) => Align(
     alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
     child: GestureDetector(
-      onLongPress: _settled && (_hasText || message.mediaUrl != null)
+      onLongPress:
+          _settled &&
+              (message.unsent ? !mine : _hasText || message.mediaUrl != null)
           ? () => unawaited(_menu(context))
           : null,
       child: _body(context),
     ),
   );
 
-  Widget _body(BuildContext context) => Container(
-    constraints: BoxConstraints(
-      maxWidth: MediaQuery.sizeOf(context).width * 0.75,
-    ),
+  /// What both sides see once the sender took the message back.
+  Widget _unsentBody() => Container(
     margin: const EdgeInsets.symmetric(vertical: 3),
-    padding: message.mediaUrl != null
-        ? const EdgeInsets.all(4)
-        : const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
     decoration: BoxDecoration(
-      gradient: mine ? BBColors.goldGradient : null,
-      color: mine ? null : BBColors.surface,
-      border: mine ? null : Border.all(color: BBColors.border),
-      borderRadius: BorderRadius.only(
-        topLeft: const Radius.circular(18),
-        topRight: const Radius.circular(18),
-        bottomLeft: Radius.circular(mine ? 18 : 4),
-        bottomRight: Radius.circular(mine ? 4 : 18),
-      ),
+      border: Border.all(color: BBColors.border),
+      borderRadius: BorderRadius.circular(18),
     ),
-    child: Opacity(
-      opacity: message.pending && !message.failed ? 0.6 : 1,
-      child: message.mediaUrl != null
-          ? _media(context)
-          : Text(
-              message.type == 'image' && message.text == null
-                  ? (message.failed ? '📷 Photo' : '📷 Sending photo…')
-                  : message.text ?? '',
-              style: const TextStyle(color: BBColors.ink, fontSize: 15),
-            ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.block_rounded, size: 15, color: BBColors.inkSubtle),
+        const SizedBox(width: 6),
+        Text(
+          mine ? 'You unsent a message' : 'This message was unsent',
+          style: const TextStyle(
+            color: BBColors.inkSubtle,
+            fontSize: 14,
+            fontStyle: FontStyle.italic,
+          ),
+        ),
+      ],
     ),
   );
+
+  Widget _body(BuildContext context) => message.unsent
+      ? _unsentBody()
+      : Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width * 0.75,
+          ),
+          margin: const EdgeInsets.symmetric(vertical: 3),
+          padding: message.mediaUrl != null
+              ? const EdgeInsets.all(4)
+              : const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            gradient: mine ? BBColors.goldGradient : null,
+            color: mine ? null : BBColors.surface,
+            border: mine ? null : Border.all(color: BBColors.border),
+            borderRadius: BorderRadius.only(
+              topLeft: const Radius.circular(18),
+              topRight: const Radius.circular(18),
+              bottomLeft: Radius.circular(mine ? 18 : 4),
+              bottomRight: Radius.circular(mine ? 4 : 18),
+            ),
+          ),
+          child: Opacity(
+            opacity: message.pending && !message.failed ? 0.6 : 1,
+            child: message.mediaUrl != null
+                ? _media(context)
+                : Text(
+                    message.type == 'image' && message.text == null
+                        ? (message.failed ? '📷 Photo' : '📷 Sending photo…')
+                        : message.text ?? '',
+                    style: const TextStyle(color: BBColors.ink, fontSize: 15),
+                  ),
+          ),
+        );
 }

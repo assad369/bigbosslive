@@ -10,6 +10,7 @@ import type {
   GameLockReason,
   GameTxKind,
   GameTxStatus,
+  HostType,
   LedgerReason,
   MessageType,
   PkEndReason,
@@ -184,11 +185,13 @@ export interface MeUser extends PublicUser {
   moderation: MeModeration | null;
   /**
    * Date of birth (UTC midnight); null until the user gives it, once, from Edit profile
-   * (`PATCH /me`). Games and withdrawals need it. Never on public profiles.
+   * (`PATCH /me`). It gates nothing. Never on public profiles.
    */
   birthday: IsoDate | null;
   /** The app must collect acceptance of `CURRENT_TERMS_VERSION` before anything else. */
   needsConsent: boolean;
+  /** Staff locked this user from sending gifts and releasing coin bags (`gift_send_blocked`). */
+  giftSendBlocked: boolean;
 }
 
 /**
@@ -631,7 +634,12 @@ export interface Withdrawal {
   id: string;
   userId: string;
   diamonds: number;
-  amountUsd: number;
+  /** Payout in BDT (৳); null on requests made before payouts were in taka. */
+  amountBdt: number | null;
+  /** BDT per lakh diamonds this request was priced at. */
+  bdtPerLakh: number | null;
+  /** The host type that set the rate. */
+  hostType: HostType | null;
   method: string;
   status: WithdrawalStatus;
   note: string | null;
@@ -644,8 +652,12 @@ export interface ChatMessage {
   conversationId: string;
   senderId: string;
   type: MessageType;
+  /** Null once unsent. */
   text: string | null;
+  /** Null once unsent. */
   mediaUrl: string | null;
+  /** The sender unsent it: show a placeholder in its place. */
+  unsent: boolean;
   createdAt: IsoDate;
 }
 
@@ -693,6 +705,8 @@ export interface AgencyMember {
   user: UserBrief | null;
   role: AgencyRole;
   locked: boolean;
+  /** Video or audio host (sets the withdrawal rate); null until picked or set by staff. */
+  hostType: HostType | null;
   dailyTargetMinutes: number | null;
   joinedAt: IsoDate;
   periodDiamonds: number;
@@ -808,6 +822,8 @@ export interface AgencyMembership {
   agency: AgencySummary;
   role: AgencyRole;
   locked: boolean;
+  /** Video or audio host; only platform staff change it. Null: ask support to set it. */
+  hostType: HostType | null;
   joinedAt: IsoDate;
 }
 

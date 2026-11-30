@@ -56,7 +56,7 @@ export class CoinBagsService {
       return { code: 'coin_bags_disabled', message: 'Coin bags are switched off right now' };
     const user = await this.ctx.col.users.findOne(
       { _id: uid },
-      { projection: { agencyId: 1, isAgent: 1 } },
+      { projection: { agencyId: 1, isAgent: 1, giftBlock: 1 } },
     );
     if (!user) return { code: 'not_found', message: 'User not found' };
     if (user.agencyId)
@@ -66,6 +66,9 @@ export class CoinBagsService {
       };
     if (user.isAgent)
       return { code: 'agent_coin_bag_blocked', message: "Agents can't release coin bags" };
+    // A coin bag gives diamonds away, like a gift: the staff gift lock covers it too.
+    if (user.giftBlock)
+      return { code: 'gift_send_blocked', message: 'Gifting is locked on your account' };
     return null;
   }
 

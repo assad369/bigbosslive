@@ -294,6 +294,9 @@ describe('legal pages', () => {
   it('is honest that diamonds can be withdrawn and balances are public', async () => {
     const terms = await (await get(app, '/legal/terms')).text();
     has(terms, 'can be withdrawn as money');
+    has(terms, 'whole lakhs');
+    has(terms, 'Bangladeshi taka');
+    lacks(terms, 'PayPal');
     has(terms, '18 or older');
     lacks(terms, 'no cash value');
     const privacy = await (await get(app, '/legal/privacy')).text();

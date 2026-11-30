@@ -1,4 +1,4 @@
-import { ObjectId } from 'mongodb';
+import { ObjectId, type Filter } from 'mongodb';
 import { z } from 'zod';
 import { SOCKET, type ChatMessage } from '@bigboss/shared';
 import type { Ctx } from '../../context.js';
@@ -25,14 +25,35 @@ export const CHAT_MEDIA_FOLDER = 'chat';
 
 const pairKey = (a: string, b: string) => [a, b].sort().join(':');
 
+/**
+ * Matches the conversation whose preview shows `msg`: by id, or for previews written before
+ * the id was stored, by sender and time.
+ */
+const isLatest = (msg: MessageDoc): Filter<ConversationDoc> => ({
+  $or: [
+    { 'lastMessage.id': msg._id },
+    {
+      'lastMessage.id': { $exists: false },
+      'lastMessage.senderId': msg.senderId,
+      'lastMessage.at': msg.createdAt,
+    },
+  ],
+});
+
+/** The inbox preview of an unsent latest message. */
+export const UNSENT_PREVIEW = 'Message unsent';
+
 export function toChatMessage(m: MessageDoc): ChatMessage {
+  // An unsent message keeps its content on the server (report evidence), never on the wire.
+  const unsent = Boolean(m.unsentAt);
   return {
     id: String(m._id),
     conversationId: String(m.conversationId),
     senderId: m.senderId,
     type: m.type,
-    text: m.text,
-    mediaUrl: m.mediaUrl,
+    text: unsent ? null : m.text,
+    mediaUrl: unsent ? null : m.mediaUrl,
+    unsent,
     createdAt: m.createdAt.toISOString(),
   };
 }
@@ -120,7 +141,13 @@ export class ChatService {
       { _id: conv._id },
       {
         $set: {
-          lastMessage: { text: text ?? '📷 Photo', senderId, type: input.type, at: now },
+          lastMessage: {
+            id: doc._id,
+            text: text ?? '📷 Photo',
+            senderId,
+            type: input.type,
+            at: now,
+          },
           updatedAt: now,
         },
         $inc: { [`unread.${input.toUserId}`]: 1 },
@@ -165,7 +192,12 @@ export class ChatService {
         id: String(c._id),
         peer: briefs.get(others[i]!) ?? null,
         lastMessage: c.lastMessage
-          ? { ...c.lastMessage, at: c.lastMessage.at.toISOString() }
+          ? {
+              text: c.lastMessage.text,
+              senderId: c.lastMessage.senderId,
+              type: c.lastMessage.type,
+              at: c.lastMessage.at.toISOString(),
+            }
           : null,
         unread: c.unread[uid] ?? 0,
         updatedAt: c.updatedAt.toISOString(),
@@ -225,6 +257,42 @@ export class ChatService {
   }
 
   /**
+   * The sender takes a message back: both sides see a placeholder from now on, and the inbox
+   * preview too if it was the latest. No time limit. Only the sender may; anyone else (and a
+   * message moderation removed) gets 404. A repeat is a no-op. The content is kept so a report
+   * filed later still snapshots it. A push that already went out can't be recalled.
+   */
+  async unsend(uid: string, messageId: ObjectId): Promise<void> {
+    const msg = await this.ctx.col.messages.findOne({ _id: messageId });
+    if (!msg || msg.senderId !== uid || msg.removedAt || msg.deletedFor.includes(uid))
+      throw notFound('Message');
+    if (msg.unsentAt) return;
+    const res = await this.ctx.col.messages.updateOne(
+      { _id: messageId, unsentAt: null, removedAt: null },
+      { $set: { unsentAt: this.ctx.clock.now() } },
+    );
+    if (!res.modifiedCount) return;
+    const conv = await this.ctx.col.conversations.findOneAndUpdate(
+      { _id: msg.conversationId, ...isLatest(msg) },
+      { $set: { 'lastMessage.text': UNSENT_PREVIEW, 'lastMessage.type': 'text' } },
+    );
+    const participants =
+      conv?.participants ??
+      (
+        await this.ctx.col.conversations.findOne(
+          { _id: msg.conversationId },
+          { projection: { participants: 1 } },
+        )
+      )?.participants ??
+      [];
+    for (const p of participants)
+      this.ctx.realtime.toUser(SOCKET.namespaces.app, p, SOCKET.app.chatMessageUnsent, {
+        conversationId: String(msg.conversationId),
+        messageId: String(messageId),
+      });
+  }
+
+  /**
    * Removes a message for both sides after moderation rejected it. If it was the latest one,
    * the conversation preview stops showing it. Returns the sender, or null if already gone.
    */
@@ -236,11 +304,7 @@ export class ChatService {
     );
     if (!msg) return null;
     const conv = await this.ctx.col.conversations.findOneAndUpdate(
-      {
-        _id: msg.conversationId,
-        'lastMessage.senderId': msg.senderId,
-        'lastMessage.at': msg.createdAt,
-      },
+      { _id: msg.conversationId, ...isLatest(msg) },
       { $set: { 'lastMessage.text': 'Message removed', 'lastMessage.type': 'text' } },
     );
     const participants =

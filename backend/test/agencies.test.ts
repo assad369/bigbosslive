@@ -107,12 +107,16 @@ describe('invitations need the host to accept', () => {
     await h.api
       .post(`/v1/agencies/invitations/${mine.body.items[0].id}`)
       .set(h.as('host-a'))
-      .send({ accept: true })
+      .send({ accept: true, hostType: 'audio' })
       .expect(204);
 
     const membership = await h.api.get('/v1/agencies/membership').set(h.as('host-a'));
     // Joining locks the membership, recorded as a system action.
-    expect(membership.body.membership).toMatchObject({ role: 'host', locked: true });
+    expect(membership.body.membership).toMatchObject({
+      role: 'host',
+      locked: true,
+      hostType: 'audio',
+    });
     expect(
       await h.ctx.col.agencyAudit.findOne({
         action: 'host_locked',
@@ -340,8 +344,17 @@ describe('agency members join locked and cannot send gifts', () => {
     ).id;
   });
 
-  it('an approved application joins locked', async () => {
-    await h.api.post(`/v1/agencies/${agencyId}/join`).set(h.as('host-d')).expect(202);
+  it('an approved application joins locked, with the host type the applicant picked', async () => {
+    await h.api
+      .post(`/v1/agencies/${agencyId}/join`)
+      .set(h.as('host-d'))
+      .send({ hostType: 'tv' })
+      .expect(422);
+    await h.api
+      .post(`/v1/agencies/${agencyId}/join`)
+      .set(h.as('host-d'))
+      .send({ hostType: 'video' })
+      .expect(202);
     const reqs = await h.api.get('/v1/agencies/mine/requests').set(h.as('boss'));
     const request = reqs.body.items.find((r: { user: { id: string } }) => r.user.id === 'host-d');
     await h.api
@@ -350,7 +363,17 @@ describe('agency members join locked and cannot send gifts', () => {
       .send({ approve: true })
       .expect(204);
     const membership = await h.api.get('/v1/agencies/membership').set(h.as('host-d'));
-    expect(membership.body.membership).toMatchObject({ role: 'host', locked: true });
+    expect(membership.body.membership).toMatchObject({
+      role: 'host',
+      locked: true,
+      hostType: 'video',
+    });
+    // The owner can't change it; only platform staff can.
+    await h.api
+      .put(`/v1/admin/agencies/${agencyId}/members/host-d/host-type`)
+      .set(h.as('boss'))
+      .send({ hostType: 'audio' })
+      .expect(403);
   });
 
   it('hosts and agency admins are refused before anything is charged', async () => {

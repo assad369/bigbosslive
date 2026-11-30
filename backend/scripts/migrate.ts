@@ -9,6 +9,7 @@ import { newAgencyCode } from '../src/modules/agencies/agencies.service.js';
 import { withDb } from './_db.js';
 import { lockAgencyMembers } from './lock-agency-members.js';
 import { removeInhouseGames } from './remove-inhouse-games.js';
+import { migrateToBdt } from './bdt-withdrawals.js';
 import { migrateToSingleCurrency } from './single-currency.js';
 
 interface Migration {
@@ -297,6 +298,13 @@ const MIGRATIONS: Migration[] = [
         { $unset: { underageAt: '' } },
       );
       console.log(`  unlocked ${r.modifiedCount} account(s)`);
+    },
+  },
+  {
+    // Taka replaces the dollar: payouts per lakh diamonds, package fallback prices in BDT.
+    id: '2026-11-30-bdt-withdrawals',
+    async up(db) {
+      console.log('  ', await migrateToBdt(db));
     },
   },
 ];

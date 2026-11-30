@@ -536,30 +536,83 @@ Future<void> showAgencySheet(BuildContext context, AgencySummary agency) =>
     );
 
 /// What joining an agency means, asked before an application or accepting an invitation:
-/// members are locked to the agency and can't send gifts (the server enforces both).
-Future<bool> confirmAgencyJoin(
+/// members are locked to the agency and can't send gifts (the server enforces both). The
+/// host also picks their type here, video or audio, which sets their withdrawal rate; only
+/// BigBoss support can change it later. Returns `video` / `audio`, or null when cancelled.
+Future<String?> confirmAgencyJoin(
   BuildContext context, {
   required String agencyName,
   required String action,
-}) async =>
-    await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Join $agencyName?'),
-        content: const Text(agencyJoinTerms),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(action),
-          ),
-        ],
+}) => showDialog<String>(
+  context: context,
+  builder: (ctx) => _AgencyJoinDialog(agencyName: agencyName, action: action),
+);
+
+class _AgencyJoinDialog extends StatefulWidget {
+  const _AgencyJoinDialog({required this.agencyName, required this.action});
+  final String agencyName;
+  final String action;
+  @override
+  State<_AgencyJoinDialog> createState() => _AgencyJoinDialogState();
+}
+
+class _AgencyJoinDialogState extends State<_AgencyJoinDialog> {
+  String? _hostType;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text('Join ${widget.agencyName}?'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(agencyJoinTerms),
+        const SizedBox(height: 16),
+        const Text(
+          'What kind of host are you?',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final (type, label, icon) in const [
+              ('video', 'Video host', Icons.videocam_rounded),
+              ('audio', 'Audio host', Icons.mic_rounded),
+            ])
+              ChoiceChip(
+                avatar: Icon(icon, size: 18),
+                label: Text(label),
+                selected: _hostType == type,
+                onSelected: (_) => setState(() => _hostType = type),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          agencyHostTypeNote,
+          style: TextStyle(color: BBColors.inkSubtle, fontSize: 12),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
       ),
-    ) ??
-    false;
+      FilledButton(
+        onPressed: _hostType == null
+            ? null
+            : () => Navigator.pop(context, _hostType),
+        child: Text(widget.action),
+      ),
+    ],
+  );
+}
+
+const agencyHostTypeNote =
+    'It sets your withdrawal rate per lakh diamonds. Only BigBoss support can '
+    'change it later.';
 
 const agencyJoinTerms =
     'As an agency host your membership is locked to this agency: only BigBoss '
@@ -576,17 +629,15 @@ class _AgencySheetState extends ConsumerState<_AgencySheet> {
   bool _busy = false;
 
   Future<void> _apply() async {
-    if (!await confirmAgencyJoin(
+    final hostType = await confirmAgencyJoin(
       context,
       agencyName: widget.agency.name,
       action: 'Apply',
-    )) {
-      return;
-    }
-    if (!mounted) return;
+    );
+    if (hostType == null || !mounted) return;
     setState(() => _busy = true);
     try {
-      await ref.read(agencyRepo).apply(widget.agency.id);
+      await ref.read(agencyRepo).apply(widget.agency.id, hostType: hostType);
       if (!mounted) return;
       Navigator.of(context).pop();
       showMessage(context, 'Application sent to ${widget.agency.name}');

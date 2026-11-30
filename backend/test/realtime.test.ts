@@ -59,6 +59,28 @@ describe('socket.io', () => {
     expect(await received).toMatchObject({ text: 'Live now?', senderId: 'ana' });
   });
 
+  it('tells both sides when a message is unsent', async () => {
+    const ana = await open('ana');
+    const bo = await open('bo');
+    const sent = await h.api
+      .post('/v1/chat/messages')
+      .set(h.as('ana'))
+      .send({ toUserId: 'bo', type: 'text', text: 'oops' })
+      .expect(201);
+    const expected = {
+      conversationId: sent.body.message.conversationId,
+      messageId: sent.body.message.id,
+    };
+    const toBo = new Promise((resolve) => bo.on(SOCKET.app.chatMessageUnsent, resolve));
+    const toAna = new Promise((resolve) => ana.on(SOCKET.app.chatMessageUnsent, resolve));
+    await h.api
+      .post(`/v1/chat/messages/${sent.body.message.id}/unsend`)
+      .set(h.as('ana'))
+      .expect(204);
+    expect(await toBo).toEqual(expected);
+    expect(await toAna).toEqual(expected);
+  });
+
   it('relays typing indicators only between participants', async () => {
     const ana = await open('ana');
     const bo = await open('bo');

@@ -9,26 +9,40 @@ import { badRequest } from '../../lib/errors.js';
  * complete, valid config — and an admin can never save a value the server cannot read.
  */
 export const CONFIG_SCHEMAS = {
-  economy: z.object({
-    /**
-     * Share of each gift's diamond value the platform keeps, from every receiver (2% by
-     * default). Agency members also pay their agency's commission; nobody else does.
-     */
-    platformFeeRate: z.number().min(0).max(0.9).default(0.02),
-    /** Upper bound applied to any agency's commission rate. */
-    maxAgencyRate: z.number().min(0).max(0.5).default(0.1),
-    /** Level points per diamond of gifts received (recharges always count 1:1). */
-    receivedLevelWeight: z.number().min(0).max(10).default(1),
-    /**
-     * Withdrawal rate. Any diamond can be withdrawn, bought ones included, so this must keep a
-     * withdrawn diamond worth less than a recharged one, or recharge-then-withdraw pays out.
-     */
-    diamondsPerUsd: z.number().int().positive().default(10_000),
-    minWithdrawDiamonds: z.number().int().positive().default(50_000),
-    maxGiftQuantity: z.number().int().min(1).max(9999).default(999),
-    /** Most receivers in one gift send ("Everyone" in a live is capped here). */
-    maxGiftReceivers: z.number().int().min(1).max(MAX_GIFT_RECEIVERS).default(100),
-  }),
+  economy: z
+    .object({
+      /**
+       * Share of each gift's diamond value the platform keeps, from every receiver (2% by
+       * default). Agency members also pay their agency's commission; nobody else does.
+       */
+      platformFeeRate: z.number().min(0).max(0.9).default(0.02),
+      /** Upper bound applied to any agency's commission rate. */
+      maxAgencyRate: z.number().min(0).max(0.5).default(0.1),
+      /** Level points per diamond of gifts received (recharges always count 1:1). */
+      receivedLevelWeight: z.number().min(0).max(10).default(1),
+      /**
+       * Withdrawal rates in BDT per 1 lakh (100,000) diamonds, by the agency host's type
+       * (`agency_members.hostType`). Only agency hosts withdraw. Keep a withdrawn diamond worth
+       * far less than a bought one, or recharge-then-withdraw pays out.
+       */
+      videoBdtPerLakh: z.number().positive().max(100_000).multipleOf(0.01).default(900),
+      audioBdtPerLakh: z.number().positive().max(100_000).multipleOf(0.01).default(800),
+      /** Withdrawals are whole multiples of this many diamonds (1 lakh). */
+      withdrawStepDiamonds: z.number().int().positive().default(100_000),
+      /** Smallest withdrawal, in diamonds; a multiple of `withdrawStepDiamonds`. */
+      minWithdrawDiamonds: z.number().int().positive().default(100_000),
+      maxGiftQuantity: z.number().int().min(1).max(9999).default(999),
+      /** Most receivers in one gift send ("Everyone" in a live is capped here). */
+      maxGiftReceivers: z.number().int().min(1).max(MAX_GIFT_RECEIVERS).default(100),
+    })
+    .superRefine((v, c) => {
+      if (v.minWithdrawDiamonds % v.withdrawStepDiamonds !== 0)
+        c.addIssue({
+          code: 'custom',
+          path: ['minWithdrawDiamonds'],
+          message: 'The minimum withdrawal must be a whole multiple of the withdrawal step',
+        });
+    }),
   features: z.object({
     pkEnabled: z.boolean().default(true),
     /**

@@ -3,6 +3,40 @@ import 'package:bigboss_live/models/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  group('ChatMessage', () {
+    test('an unsent message carries no content', () {
+      final m = ChatMessage.fromJson({
+        'id': 'm1',
+        'conversationId': 'c1',
+        'senderId': 'a',
+        'type': 'text',
+        'text': null,
+        'mediaUrl': null,
+        'unsent': true,
+        'createdAt': '2026-11-30T10:00:00.000Z',
+      });
+      expect(m.unsent, isTrue);
+      expect(m.text, isNull);
+    });
+
+    test('older servers send no flag; asUnsent drops the content', () {
+      final m = ChatMessage.fromJson({
+        'id': 'm2',
+        'conversationId': 'c1',
+        'senderId': 'a',
+        'type': 'image',
+        'text': null,
+        'mediaUrl': 'https://cdn.test/p.jpg',
+        'createdAt': '2026-11-30T10:00:00.000Z',
+      });
+      expect(m.unsent, isFalse);
+      final gone = m.asUnsent();
+      expect(gone.unsent, isTrue);
+      expect(gone.mediaUrl, isNull);
+      expect(gone.id, 'm2');
+    });
+  });
+
   group('MeUser.fromJson', () {
     final json = <String, dynamic>{
       'id': 'u1',

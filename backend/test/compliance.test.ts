@@ -94,13 +94,19 @@ describe('consent screen', () => {
     expect(await h.ctx.col.users.findOne({ _id: 'minor' })).not.toBeNull();
   });
 
-  it('lets a user without a date of birth withdraw', async () => {
+  it('lets an agency host without a date of birth withdraw', async () => {
     await h.user('nodob', { birthday: null, wallet: { diamonds: 100_000 } });
+    await h.user('nodob-boss');
+    const agency = await h.ctx.services.agencies.create(
+      { name: 'No DOB', owner: 'nodob-boss', logoUrl: null, commissionRate: 0.05 },
+      'adm',
+    );
+    await h.ctx.services.agencies.addMember(agency._id, 'nodob', 'adm', 'video');
     const res = await h.api
       .post('/v1/withdrawals')
       .set(h.as('nodob'))
       .set('Idempotency-Key', key())
-      .send({ diamonds: 60_000, method: 'paypal', account: { email: 'a@b.co' } });
+      .send({ diamonds: 100_000, method: 'mobile_wallet', account: { number: '01700000000' } });
     expect(res.status).toBeLessThan(300);
   });
 });
@@ -311,9 +317,11 @@ describe('account deletion', () => {
     await h.ctx.col.withdrawals.insertOne({
       _id: new ObjectId(),
       userId: 'payee',
-      diamonds: 1000,
-      amountUsd: 1,
-      method: 'paypal',
+      diamonds: 100_000,
+      amountBdt: 800,
+      bdtPerLakh: 800,
+      hostType: 'audio',
+      method: 'mobile_wallet',
       account: {},
       status: 'pending',
       idempotencyKey: `payee:${key()}`,

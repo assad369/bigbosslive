@@ -32,6 +32,8 @@ export const PERMISSIONS = {
   'games.read': ['finance', 'admin'],
   /** Block or unblock a user from AsadSoft games. */
   'games.block': ['moderator', 'admin'],
+  /** Lock or unlock a user from sending gifts (`users.giftBlock`). */
+  'gifts.block': ['moderator', 'admin'],
   'config.manage': ['admin'],
   /** Coin bags: read every bag and its grabs; cancel one (refunds the releaser). */
   'coinBags.read': ['support', 'moderator', 'finance', 'admin'],

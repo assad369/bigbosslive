@@ -16,7 +16,7 @@ import { CrownFilled } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { vipTierLabel } from '@bigboss/shared';
-import { diamonds } from '../lib/format';
+import { bdt, diamonds } from '../lib/format';
 import { VIP_COLORS } from '../lib/tiers';
 import { brand } from '../theme';
 
@@ -323,8 +323,8 @@ export function ToggleSwitch({
   );
 }
 
-export function Money({ value, unit }: { value: number; unit: 'diamonds' | 'usd' }) {
+export function Money({ value, unit }: { value: number | null; unit: 'diamonds' | 'bdt' }) {
   const color = unit === 'diamonds' ? brand.palette.info : brand.palette.success;
-  const text = unit === 'usd' ? `$${value.toFixed(2)}` : `${diamonds(value)} 💎`;
+  const text = unit === 'bdt' ? bdt(value) : `${diamonds(value)} 💎`;
   return <span style={{ color, fontVariantNumeric: 'tabular-nums', fontWeight: 500 }}>{text}</span>;
 }

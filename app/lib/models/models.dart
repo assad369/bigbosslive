@@ -274,6 +274,7 @@ class MeUser {
     this.moderation,
     this.birthday,
     this.needsConsent = false,
+    this.giftSendBlocked = false,
   });
   final PublicUser profile;
   final Wallet wallet;
@@ -295,6 +296,9 @@ class MeUser {
 
   /// The consent screen (the current Terms) comes before anything else.
   final bool needsConsent;
+
+  /// Staff locked this account from sending gifts and releasing coin bags.
+  final bool giftSendBlocked;
 
   /// Opens the Moderation panel (holds the platform moderator role).
   bool get isPlatformModerator => moderation?.isPlatformModerator ?? false;
@@ -318,6 +322,7 @@ class MeUser {
     moderation: moderation,
     birthday: birthday,
     needsConsent: needsConsent,
+    giftSendBlocked: giftSendBlocked,
   );
 
   /// The server said this account is no longer on the maintenance list.
@@ -333,6 +338,7 @@ class MeUser {
     moderation: moderation,
     birthday: birthday,
     needsConsent: needsConsent,
+    giftSendBlocked: giftSendBlocked,
   );
 
   MeUser withDiamonds(int diamonds) =>
@@ -354,6 +360,7 @@ class MeUser {
     },
     birthday: j.date('birthday'),
     needsConsent: j.flag('needsConsent'),
+    giftSendBlocked: j.flag('giftSendBlocked'),
   );
 }
 
@@ -922,17 +929,19 @@ class RechargePackage {
     required this.sku,
     required this.diamonds,
     required this.bonusDiamonds,
-    required this.priceUsd,
+    required this.priceBdt,
   });
   final String sku;
   final int diamonds;
   final int bonusDiamonds;
-  final double priceUsd;
+
+  /// Shown only when the store price can't load (the store price is in the buyer's currency).
+  final double priceBdt;
   factory RechargePackage.fromJson(Json j) => RechargePackage(
     sku: j.str('sku'),
     diamonds: j.integer('diamonds'),
     bonusDiamonds: j.integer('bonusDiamonds'),
-    priceUsd: j.dbl('priceUsd'),
+    priceBdt: j.dbl('priceBdt'),
   );
 }
 
@@ -993,6 +1002,7 @@ class ChatMessage {
     this.createdAt,
     this.pending = false,
     this.failed = false,
+    this.unsent = false,
   });
   final String id;
   final String conversationId;
@@ -1001,6 +1011,9 @@ class ChatMessage {
   final String? text;
   final String? mediaUrl;
   final DateTime? createdAt;
+
+  /// The sender took it back: a placeholder shows instead (the server sends no content).
+  final bool unsent;
 
   /// Optimistic copy, not yet confirmed by the server.
   final bool pending;
@@ -1020,6 +1033,16 @@ class ChatMessage {
     failed: failed,
   );
 
+  /// This message after its sender unsent it (`chat:message_unsent`).
+  ChatMessage asUnsent() => ChatMessage(
+    id: id,
+    conversationId: conversationId,
+    senderId: senderId,
+    type: type,
+    createdAt: createdAt,
+    unsent: true,
+  );
+
   factory ChatMessage.fromJson(Json j) => ChatMessage(
     id: j.str('id'),
     conversationId: j.str('conversationId'),
@@ -1028,6 +1051,7 @@ class ChatMessage {
     text: j.strOrNull('text'),
     mediaUrl: j.strOrNull('mediaUrl'),
     createdAt: j.date('createdAt'),
+    unsent: j.flag('unsent'),
   );
 }
 
@@ -1927,16 +1951,21 @@ class AgencyMembership {
     required this.agency,
     this.role = 'host',
     this.locked = false,
+    this.hostType,
     this.joinedAt,
   });
   final AgencySummary agency;
   final String role;
   final bool locked;
+
+  /// `video` or `audio` (sets the withdrawal rate); null until support sets it.
+  final String? hostType;
   final DateTime? joinedAt;
   factory AgencyMembership.fromJson(Json j) => AgencyMembership(
     agency: AgencySummary.fromJson(j.obj('agency')),
     role: j.str('role', 'host'),
     locked: j.flag('locked'),
+    hostType: j.strOrNull('hostType'),
     joinedAt: j.date('joinedAt'),
   );
 }

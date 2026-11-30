@@ -23,9 +23,10 @@ import {
 } from 'antd';
 import {
   CrownFilled,
-  DollarOutlined,
   EditOutlined,
+  GiftOutlined,
   StopOutlined,
+  SwapOutlined,
   WalletOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
@@ -112,7 +113,7 @@ function LedgerDetails({ row }: { row: LedgerRow }) {
   );
 }
 
-type Modal = 'ban' | 'recharge' | 'adjust' | 'tier' | 'shortId' | 'edit' | null;
+type Modal = 'ban' | 'giftBlock' | 'recharge' | 'adjust' | 'tier' | 'shortId' | 'edit' | null;
 
 export function UserDetailPage() {
   const { uid = '' } = useParams();
@@ -161,10 +162,24 @@ export function UserDetailPage() {
               </Button>
             )}
             {can('wallet.adjust') && (
-              <Button icon={<DollarOutlined />} onClick={() => setModal('adjust')}>
+              <Button icon={<SwapOutlined />} onClick={() => setModal('adjust')}>
                 Adjust balance
               </Button>
             )}
+            {can('gifts.block') &&
+              (user.giftBlock ? (
+                <ActionButton
+                  size="middle"
+                  label="Unlock gifting"
+                  run={() => send('delete', `/admin/users/${uid}/gift-block`)}
+                  invalidate={invalidate}
+                  confirm="Let this user send gifts again?"
+                />
+              ) : (
+                <Button danger icon={<GiftOutlined />} onClick={() => setModal('giftBlock')}>
+                  Lock gifting
+                </Button>
+              ))}
             {can('users.moderate') &&
               (user.status === 'banned' ? (
                 <ActionButton
@@ -191,6 +206,15 @@ export function UserDetailPage() {
           description={`By ${user.ban.by} on ${dateTime(user.ban.at)} · ${user.ban.until ? `until ${dateTime(user.ban.until)}` : 'permanent'}`}
         />
       )}
+      {user.giftBlock && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          message={`Gifting locked: ${user.giftBlock.reason}`}
+          description={`By ${user.giftBlock.by} on ${dateTime(user.giftBlock.at)} · can't send gifts or release coin bags until unlocked`}
+        />
+      )}
       <Row gutter={[16, 16]}>
         <Col xs={24} lg={8}>
           <Card variant="borderless">
@@ -212,6 +236,7 @@ export function UserDetailPage() {
                 {user.isAgent && <Tag color="purple">Agent</Tag>}
                 {user.adminRole && <Tag color="gold">{user.adminRole}</Tag>}
                 {user.platformModerator && <Tag color="geekblue">Platform moderator</Tag>}
+                {user.giftBlock && <Tag color="red">Gifting locked</Tag>}
                 {liveRoom && <Tag color="volcano">Live · {liveRoom.viewerCount} viewers</Tag>}
               </Space>
               <Typography.Text type="secondary">{user.bio || 'No bio'}</Typography.Text>
@@ -534,6 +559,27 @@ export function UserDetailPage() {
                   { value: null, label: 'Permanent' },
                 ]}
               />
+            </Form.Item>
+          </>
+        )}
+      </FormModal>
+
+      <FormModal<{ reason: string }>
+        open={modal === 'giftBlock'}
+        title="Lock gifting"
+        onClose={() => setModal(null)}
+        okText="Lock"
+        invalidate={invalidate}
+        submit={(v) => send('post', `/admin/users/${uid}/gift-block`, v)}
+      >
+        {() => (
+          <>
+            <Typography.Paragraph type="secondary">
+              They can't send gifts or release coin bags until you unlock them. Receiving is not
+              affected.
+            </Typography.Paragraph>
+            <Form.Item name="reason" label="Reason" rules={[{ required: true, min: 3, max: 200 }]}>
+              <Input.TextArea rows={3} maxLength={200} showCount />
             </Form.Item>
           </>
         )}

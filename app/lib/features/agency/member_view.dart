@@ -51,20 +51,21 @@ class _InvitationCardState extends ConsumerState<_InvitationCard> {
   bool _busy = false;
 
   Future<void> _respond(bool accept) async {
-    if (accept &&
-        !await confirmAgencyJoin(
-          context,
-          agencyName: widget.inv.agency.name,
-          action: 'Join',
-        )) {
-      return;
+    String? hostType;
+    if (accept) {
+      hostType = await confirmAgencyJoin(
+        context,
+        agencyName: widget.inv.agency.name,
+        action: 'Join',
+      );
+      if (hostType == null) return;
     }
     if (!mounted) return;
     setState(() => _busy = true);
     try {
       await ref
           .read(agencyRepo)
-          .respondInvitation(widget.inv.id, accept: accept);
+          .respondInvitation(widget.inv.id, accept: accept, hostType: hostType);
       refreshAgency(ref);
       if (mounted) {
         showMessage(
@@ -192,6 +193,11 @@ class _Membership extends ConsumerWidget {
       Text(
         [
           m.role == 'admin' ? 'Agency admin' : 'Host',
+          switch (m.hostType) {
+            'video' => 'Video host',
+            'audio' => 'Audio host',
+            _ => 'Host type not set (ask support)',
+          },
           if (m.joinedAt != null) 'joined ${Fmt.ago(m.joinedAt)}',
         ].join(' · '),
         style: const TextStyle(color: BBColors.inkMuted),

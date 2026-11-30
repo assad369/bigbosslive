@@ -13,7 +13,6 @@ import '../../core/network/api_exception.dart';
 import '../../core/providers.dart';
 import '../../core/theme/bb_colors.dart';
 import '../../core/widgets/widgets.dart';
-import '../legal/delete_account.dart';
 
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 88});
@@ -576,13 +575,6 @@ class BannedScreen extends ConsumerWidget {
               onPressed: () => ref.read(sessionProvider.notifier).signOut(),
               child: const Text('Sign out'),
             ),
-            // Anyone may delete their account, a suspended one included (Play's rule).
-            if (err is ApiException && err.code == 'account_banned')
-              TextButton(
-                style: TextButton.styleFrom(foregroundColor: BBColors.danger),
-                onPressed: () => confirmDeleteAccount(context, ref),
-                child: const Text('Delete account'),
-              ),
           ],
         ),
       ),

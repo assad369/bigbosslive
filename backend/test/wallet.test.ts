@@ -16,7 +16,7 @@ beforeAll(async () => {
     sku: 'diamonds_1000',
     diamonds: 1000,
     bonusDiamonds: 100,
-    priceUsd: 0.99,
+    priceBdt: 120,
     active: true,
     sortOrder: 0,
   });

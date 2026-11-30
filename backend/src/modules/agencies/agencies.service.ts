@@ -14,6 +14,7 @@ import type {
   AgencyMember,
   AgencyMembership,
   AgencyRole,
+  HostType,
   AgencySessionRow,
   AgencySummary,
   TopAgency,
@@ -312,6 +313,7 @@ export class AgenciesService {
     userId: string,
     actorId: string,
     via: 'admin' | 'request' | 'invitation',
+    hostType: HostType | null,
   ): Promise<void> {
     if (agency.status !== 'active') throw forbidden('Agency is suspended');
     if (agency.ownerId === userId) throw badRequest('The owner cannot be a member host');
@@ -326,6 +328,7 @@ export class AgenciesService {
         // Members join locked: only platform staff can release them (`unlock`).
         locked: true,
         dailyTargetMinutes: null,
+        hostType,
         joinedAt: now,
         periodKey: this.currentPeriodKey(),
         periodDiamonds: 0,
@@ -355,7 +358,7 @@ export class AgenciesService {
       { $set: { status: 'cancelled', decidedAt: now } },
       { session },
     );
-    await this.audit(agency._id, actorId, 'host_added', userId, { via }, session);
+    await this.audit(agency._id, actorId, 'host_added', userId, { via, hostType }, session);
     await this.audit(agency._id, SYSTEM_ACTOR, 'host_locked', userId, { auto: true }, session);
   }
 
@@ -369,11 +372,16 @@ export class AgenciesService {
   }
 
   /** Platform admin: add a host by short id or uid. */
-  async addMember(agencyId: ObjectId, identifier: string, actorId: string): Promise<string> {
+  async addMember(
+    agencyId: ObjectId,
+    identifier: string,
+    actorId: string,
+    hostType: HostType | null = null,
+  ): Promise<string> {
     const agency = await this.get(agencyId);
     const user = await this.ctx.services.users.resolve(identifier);
     await this.withMembershipTx((session) =>
-      this.addMemberIn(session, agency, user._id, actorId, 'admin'),
+      this.addMemberIn(session, agency, user._id, actorId, 'admin', hostType),
     );
     return user._id;
   }
@@ -465,6 +473,31 @@ export class AgenciesService {
     });
   }
 
+  /**
+   * Platform admin only: a host's type (video or audio), which sets their withdrawal rate.
+   * Hosts pick it when they join; agency owners and admins can't change it.
+   */
+  async setHostType(adminUid: string, targetUid: string, hostType: HostType): Promise<void> {
+    const member = await this.ctx.col.agencyMembers.findOne({ userId: targetUid });
+    if (!member) throw notFound('Agency membership');
+    if (member.hostType === hostType) return;
+    await this.ctx.db.withTransaction(async (session) => {
+      await this.ctx.col.agencyMembers.updateOne(
+        { _id: member._id },
+        { $set: { hostType } },
+        { session },
+      );
+      await this.audit(
+        member.agencyId,
+        adminUid,
+        'host_type_set',
+        targetUid,
+        { from: member.hostType ?? null, to: hostType },
+        session,
+      );
+    });
+  }
+
   /** Platform admin only. */
   async unlock(adminUid: string, targetUid: string): Promise<void> {
     const member = await this.ctx.col.agencyMembers.findOne({ userId: targetUid });
@@ -510,13 +543,18 @@ export class AgenciesService {
       agency: toAgencySummary(agency),
       role: member.role ?? 'host',
       locked: Boolean(member.locked),
+      hostType: member.hostType ?? null,
       joinedAt: member.joinedAt.toISOString(),
     };
   }
 
   // ── Applications (host → agency) ─────────────────────────────────────────────
 
-  async requestToJoin(userId: string, agencyId: ObjectId): Promise<void> {
+  async requestToJoin(
+    userId: string,
+    agencyId: ObjectId,
+    hostType: HostType | null = null,
+  ): Promise<void> {
     const agency = await this.get(agencyId);
     if (agency.status !== 'active') throw forbidden('Agency is not accepting hosts');
     if (await this.ctx.col.agencyMembers.findOne({ userId }))
@@ -527,6 +565,7 @@ export class AgenciesService {
         agencyId,
         userId,
         status: 'pending',
+        hostType,
         createdAt: this.ctx.clock.now(),
         decidedAt: null,
       });
@@ -534,7 +573,7 @@ export class AgenciesService {
       if (isDuplicateKeyError(err)) throw conflict('You already have a pending request');
       throw err;
     }
-    await this.audit(agencyId, userId, 'request_submitted', userId);
+    await this.audit(agencyId, userId, 'request_submitted', userId, { hostType });
     void this.ctx.services.notifications
       .notify(agency.ownerId, {
         type: 'agency',
@@ -563,7 +602,15 @@ export class AgenciesService {
         {},
         session,
       );
-      if (approve) await this.addMemberIn(session, agency, req.userId, actorUid, 'request');
+      if (approve)
+        await this.addMemberIn(
+          session,
+          agency,
+          req.userId,
+          actorUid,
+          'request',
+          req.hostType ?? null,
+        );
     });
     const decided = req as AgencyRequestDoc | null;
     if (!decided) return;
@@ -588,6 +635,7 @@ export class AgenciesService {
     return rows.map((r) => ({
       id: String(r._id),
       user: briefs.get(r.userId) ?? null,
+      hostType: r.hostType ?? null,
       createdAt: r.createdAt,
     }));
   }
@@ -696,7 +744,12 @@ export class AgenciesService {
     return this.toInvitations(rows);
   }
 
-  async respondInvitation(uid: string, invitationId: ObjectId, accept: boolean): Promise<void> {
+  async respondInvitation(
+    uid: string,
+    invitationId: ObjectId,
+    accept: boolean,
+    hostType: HostType | null = null,
+  ): Promise<void> {
     let agency: AgencyDoc | null = null;
     await this.withMembershipTx(async (session) => {
       const inv = await this.ctx.col.agencyInvitations.findOneAndUpdate(
@@ -720,7 +773,7 @@ export class AgenciesService {
         {},
         session,
       );
-      if (accept) await this.addMemberIn(session, agency, uid, uid, 'invitation');
+      if (accept) await this.addMemberIn(session, agency, uid, uid, 'invitation', hostType);
     });
     const joined = agency as AgencyDoc | null;
     if (!joined) return;
@@ -774,6 +827,7 @@ export class AgenciesService {
             user: briefs.get(r.userId) ?? null,
             role: r.role ?? 'host',
             locked: Boolean(r.locked),
+            hostType: r.hostType ?? null,
             dailyTargetMinutes: r.dailyTargetMinutes ?? null,
             joinedAt: r.joinedAt.toISOString(),
             // A member whose period has not been rolled yet has earned nothing this month.

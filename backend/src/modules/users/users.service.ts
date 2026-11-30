@@ -32,6 +32,9 @@ export const consentInput = z.object({
   termsVersion: z.string().min(1).max(32),
 });
 
+/** Staff locking a user's gifting (`POST /admin/users/:uid/gift-block`). */
+export const giftBlockInput = z.object({ reason: z.string().trim().min(3).max(200) });
+
 /** Every folder a user's own uploads live in (`<folder>/<uid>/…`), erased on deletion. */
 const USER_UPLOAD_FOLDERS = [
   'avatars',
@@ -469,6 +472,22 @@ export class UsersService {
    * records (financial law), reports and audit rows. Remaining diamonds are forfeited, and a
    * pending withdrawal must be settled first (409 `withdrawal_pending`).
    */
+  /** Lock `uid` from sending gifts (and releasing coin bags). Staff only, audited by the route. */
+  async blockGifting(uid: string, reason: string, adminId: string) {
+    const block = { at: this.ctx.clock.now(), by: adminId, reason };
+    const res = await this.ctx.col.users.updateOne(
+      { _id: uid, status: { $ne: 'deleted' } },
+      { $set: { giftBlock: block } },
+    );
+    if (!res.matchedCount) throw notFound('User');
+    return block;
+  }
+
+  async unblockGifting(uid: string): Promise<void> {
+    const res = await this.ctx.col.users.updateOne({ _id: uid }, { $set: { giftBlock: null } });
+    if (!res.matchedCount) throw notFound('User');
+  }
+
   async deleteAccount(uid: string): Promise<void> {
     const now = this.ctx.clock.now();
     const user = await this.col.findOne({ _id: uid, status: { $ne: 'deleted' } });

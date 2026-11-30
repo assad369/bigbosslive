@@ -8,18 +8,24 @@ import 'package:in_app_purchase/in_app_purchase.dart';
 
 import '../../core/iap/iap_service.dart';
 import '../../core/network/api_client.dart';
+import '../../core/network/api_exception.dart';
 import '../../core/providers.dart';
 import '../../core/theme/bb_colors.dart';
 import '../../core/utils/format.dart';
 import '../../core/utils/json.dart';
 import '../../core/widgets/widgets.dart';
 import '../../models/models.dart';
+import 'withdrawal_rules.dart';
 
 final _packagesProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(economyRepo).packages(),
 );
 final _withdrawalsProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(economyRepo).withdrawals(),
+);
+
+final _withdrawalQuoteProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(economyRepo).withdrawalQuote(),
 );
 
 class WalletScreen extends ConsumerStatefulWidget {
@@ -226,8 +232,9 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
             const SizedBox(height: 16),
             const Text(
               'Diamonds are BigBoss Live’s virtual currency for gifts, items and games. '
-              'Diamonds you hold can be withdrawn at the rate shown in the app, after review, '
-              'under the Terms of Service.',
+              'Agency hosts can withdraw diamonds in whole lakhs, paid in taka (৳) at the '
+              'rate for their host type shown on the Withdraw screen, after review, under the '
+              'Terms of Service.',
               style: TextStyle(color: BBColors.inkSubtle, fontSize: 12),
             ),
           ],
@@ -254,7 +261,7 @@ class _PackageTile extends StatelessWidget {
     button: true,
     enabled: onTap != null,
     label:
-        '${Fmt.diamonds(package.diamonds)} diamonds, ${price ?? Fmt.usd(package.priceUsd)}',
+        '${Fmt.diamonds(package.diamonds)} diamonds, ${price ?? Fmt.bdt(package.priceBdt)}',
     excludeSemantics: true,
     child: InkWell(
       borderRadius: BorderRadius.circular(16),
@@ -303,7 +310,7 @@ class _PackageTile extends StatelessWidget {
               FittedBox(
                 fit: BoxFit.scaleDown,
                 child: Text(
-                  price ?? Fmt.usd(package.priceUsd),
+                  price ?? Fmt.bdt(package.priceBdt),
                   style: const TextStyle(
                     color: BBColors.bronze,
                     fontWeight: FontWeight.w700,
@@ -402,29 +409,28 @@ class WithdrawScreen extends ConsumerStatefulWidget {
 }
 
 class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
-  final _amount = TextEditingController();
   final _provider = TextEditingController(text: 'bKash');
   final _number = TextEditingController();
   final _name = TextEditingController();
   String _method = 'mobile_wallet';
   bool _busy = false;
 
+  /// The amount, in withdrawal steps (lakhs by default). Only whole steps can be picked.
+  int _steps = 1;
+
   /// One key per withdrawal the user means to make: kept across their retries (a timed-out
   /// request may already be on the server), dropped once it succeeds or the form changes.
   String? _opKey;
 
-  static final _email = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
-
   static String _defaultProvider(String method) => switch (method) {
     'mobile_wallet' => 'bKash',
-    'paypal' => 'PayPal',
     _ => '',
   };
 
   @override
   void initState() {
     super.initState();
-    for (final c in [_amount, _provider, _number, _name]) {
+    for (final c in [_provider, _number, _name]) {
       c.addListener(_formChanged);
     }
   }
@@ -433,42 +439,42 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
 
   @override
   void dispose() {
-    for (final c in [_amount, _provider, _number, _name]) {
+    for (final c in [_provider, _number, _name]) {
       c.dispose();
     }
     super.dispose();
   }
 
-  String? _validate(int diamonds, int available) {
-    if (diamonds <= 0) return 'Enter how many diamonds to withdraw';
-    if (diamonds > available) {
-      return 'You have ${Fmt.diamonds(available)} diamonds available';
-    }
+  void _setSteps(int steps) => setState(() {
+    _steps = steps;
+    _opKey = null;
+  });
+
+  String? _validate(int diamonds, WithdrawalQuote quote, int available) {
+    final amount = withdrawalAmountProblem(diamonds, quote, available);
+    if (amount != null) return amount;
     if (_provider.text.trim().isEmpty) {
       return _method == 'bank' ? 'Enter your bank name' : 'Enter the provider';
     }
-    final number = _number.text.trim();
-    if (number.isEmpty) return 'Enter your payout details';
-    if (_method == 'paypal' && !_email.hasMatch(number)) {
-      return 'Enter a valid PayPal email';
-    }
+    if (_number.text.trim().isEmpty) return 'Enter your payout details';
     if (_name.text.trim().isEmpty) return 'Enter the account holder name';
     return null;
   }
 
-  Future<void> _submit() async {
+  Future<void> _submit(WithdrawalQuote quote) async {
     if (_busy) return;
-    final diamonds = int.tryParse(_amount.text.trim()) ?? 0;
+    final diamonds = _steps * quote.stepDiamonds;
     final available = ref.read(meProvider).wallet.diamonds;
-    final problem = _validate(diamonds, available);
+    final problem = _validate(diamonds, quote, available);
     if (problem != null) return showMessage(context, problem);
+    final payout = bdtPayout(diamonds, quote.bdtPerLakh!);
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Request withdrawal?'),
         content: Text(
-          '${Fmt.diamonds(diamonds)} diamonds to ${_provider.text.trim()} '
-          '${_number.text.trim()} (${_name.text.trim()}). '
+          '${amountLabel(diamonds)} diamonds for ${Fmt.bdt(payout)}, to '
+          '${_provider.text.trim()} ${_number.text.trim()} (${_name.text.trim()}). '
           'The diamonds are held until the request is reviewed.',
         ),
         actions: [
@@ -501,13 +507,22 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
           );
       await ref.read(sessionProvider.notifier).refresh();
       if (!mounted) return;
-      ref.invalidate(_withdrawalsProvider);
-      _amount.clear();
+      ref
+        ..invalidate(_withdrawalsProvider)
+        ..invalidate(_withdrawalQuoteProvider);
       _opKey = null;
+      setState(() => _steps = 1);
       showMessage(
         context,
-        'Request submitted · ${Fmt.usd(res.dbl('amountUsd'))}. We review within 3 business days.',
+        'Request submitted · ${Fmt.bdt(res.dbl('amountBdt'))}. We review within 3 business days.',
       );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      showError(context, e);
+      // The rules changed under us (host type, minimum, step): show the current ones.
+      if (e.status == 400 || e.status == 403) {
+        ref.invalidate(_withdrawalQuoteProvider);
+      }
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
@@ -515,15 +530,164 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
     }
   }
 
+  Widget _form(WithdrawalQuote quote, int available) {
+    final step = quote.stepDiamonds;
+    final minSteps = (quote.minDiamonds + step - 1) ~/ step;
+    final maxSteps = available ~/ step;
+    if (maxSteps < minSteps) {
+      return Card(
+        child: ListTile(
+          leading: const Icon(Icons.info_outline_rounded),
+          title: Text(
+            'You need at least ${amountLabel(quote.minDiamonds)} diamonds to withdraw',
+          ),
+          subtitle: Text(
+            'Withdrawals are in whole ${stepLabel(step)} amounts at '
+            '${Fmt.bdt(quote.bdtPerLakh!)} per lakh.',
+          ),
+        ),
+      );
+    }
+    final steps = _steps.clamp(minSteps, maxSteps);
+    final diamonds = steps * step;
+    final presets = <int>{
+      minSteps,
+      for (final p in const [2, 5, 10]) p,
+      maxSteps,
+    }.where((p) => p >= minSteps && p <= maxSteps).toList()..sort();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: ListTile(
+            title: Text(
+              quote.hostType == 'video' ? 'Video host rate' : 'Audio host rate',
+            ),
+            subtitle: Text('Whole ${stepLabel(step)} amounts only'),
+            trailing: Text(
+              '${Fmt.bdt(quote.bdtPerLakh!)} / lakh',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Text('Amount', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            IconButton.outlined(
+              tooltip: 'Less',
+              onPressed: steps > minSteps ? () => _setSteps(steps - 1) : null,
+              icon: const Icon(Icons.remove_rounded),
+            ),
+            Expanded(
+              child: Column(
+                children: [
+                  Text(
+                    amountLabel(diamonds),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    '= ${Fmt.bdt(bdtPayout(diamonds, quote.bdtPerLakh!))}',
+                    style: const TextStyle(
+                      color: BBColors.success,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton.outlined(
+              tooltip: 'More',
+              onPressed: steps < maxSteps ? () => _setSteps(steps + 1) : null,
+              icon: const Icon(Icons.add_rounded),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final p in presets)
+              ChoiceChip(
+                label: Text(
+                  p == maxSteps && p > 10 ? 'All' : stepLabel(p * step),
+                ),
+                selected: p == steps,
+                onSelected: (_) => _setSteps(p),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          initialValue: _method,
+          decoration: const InputDecoration(labelText: 'Method'),
+          items: const [
+            DropdownMenuItem(
+              value: 'mobile_wallet',
+              child: Text('Mobile wallet'),
+            ),
+            DropdownMenuItem(value: 'bank', child: Text('Bank transfer')),
+          ],
+          onChanged: (v) => setState(() {
+            final next = v ?? 'mobile_wallet';
+            // Don't carry "bKash" into a bank request.
+            if (_provider.text.trim() == _defaultProvider(_method)) {
+              _provider.text = _defaultProvider(next);
+            }
+            _method = next;
+            _opKey = null;
+          }),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _provider,
+          decoration: InputDecoration(
+            labelText: _method == 'bank'
+                ? 'Bank name'
+                : 'Provider (bKash, Nagad…)',
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _number,
+          keyboardType: TextInputType.text,
+          decoration: const InputDecoration(labelText: 'Account number'),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _name,
+          decoration: const InputDecoration(labelText: 'Account holder name'),
+        ),
+        const SizedBox(height: 20),
+        GoldButton(
+          label: 'Request withdrawal',
+          loading: _busy,
+          onPressed: () {
+            if (_steps != steps) _steps = steps;
+            unawaited(_submit(quote));
+          },
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = ref.watch(meProvider);
     final history = ref.watch(_withdrawalsProvider);
+    final quote = ref.watch(_withdrawalQuoteProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Withdraw diamonds')),
       body: RefreshIndicator(
         onRefresh: () async {
-          ref.invalidate(_withdrawalsProvider);
+          ref
+            ..invalidate(_withdrawalsProvider)
+            ..invalidate(_withdrawalQuoteProvider);
           await ref.read(sessionProvider.notifier).refresh();
         },
         child: ListView(
@@ -539,71 +703,30 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            TextField(
-              controller: _amount,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: const InputDecoration(
-                labelText: 'Diamonds to withdraw',
+            quote.when(
+              loading: () => const Padding(
+                padding: EdgeInsets.all(16),
+                child: Center(child: CircularProgressIndicator()),
               ),
-            ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              initialValue: _method,
-              decoration: const InputDecoration(labelText: 'Method'),
-              items: const [
-                DropdownMenuItem(
-                  value: 'mobile_wallet',
-                  child: Text('Mobile wallet'),
-                ),
-                DropdownMenuItem(value: 'bank', child: Text('Bank transfer')),
-                DropdownMenuItem(value: 'paypal', child: Text('PayPal')),
-              ],
-              onChanged: (v) => setState(() {
-                final next = v ?? 'mobile_wallet';
-                // Don't carry "bKash" into a bank or PayPal request.
-                if (_provider.text.trim() == _defaultProvider(_method)) {
-                  _provider.text = _defaultProvider(next);
-                }
-                _method = next;
-                _opKey = null;
-              }),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _provider,
-              decoration: InputDecoration(
-                labelText: _method == 'bank'
-                    ? 'Bank name'
-                    : _method == 'paypal'
-                    ? 'PayPal'
-                    : 'Provider (bKash, Nagad…)',
+              error: (e, _) => ErrorView(
+                error: e,
+                onRetry: () => ref.invalidate(_withdrawalQuoteProvider),
               ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _number,
-              keyboardType: _method == 'paypal'
-                  ? TextInputType.emailAddress
-                  : TextInputType.text,
-              decoration: InputDecoration(
-                labelText: _method == 'paypal'
-                    ? 'PayPal email'
-                    : 'Account number',
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _name,
-              decoration: const InputDecoration(
-                labelText: 'Account holder name',
-              ),
-            ),
-            const SizedBox(height: 20),
-            GoldButton(
-              label: 'Request withdrawal',
-              loading: _busy,
-              onPressed: _submit,
+              data: (q) => q.canWithdraw
+                  ? _form(q, me.wallet.diamonds)
+                  : Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.lock_outline_rounded),
+                        title: Text(
+                          q.refusalMessage ?? 'Withdrawals are not available',
+                        ),
+                        subtitle: q.refusalCode == 'withdrawal_agency_only'
+                            ? const Text(
+                                'Join a host agency to withdraw what you earn.',
+                              )
+                            : null,
+                      ),
+                    ),
             ),
             const SizedBox(height: 24),
             Text('Requests', style: Theme.of(context).textTheme.titleMedium),
@@ -630,7 +753,11 @@ class _WithdrawScreenState extends ConsumerState<WithdrawScreen> {
                     ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(
-                        '${Fmt.diamonds(w.integer('diamonds'))} diamonds · ${Fmt.usd(w.dbl('amountUsd'))}',
+                        [
+                          '${Fmt.diamonds(w.integer('diamonds'))} diamonds',
+                          if (w['amountBdt'] is num)
+                            Fmt.bdt(w['amountBdt'] as num),
+                        ].join(' · '),
                       ),
                       subtitle: Text(Fmt.ago(w.date('createdAt'))),
                       trailing: Chip(label: Text(w.str('status'))),

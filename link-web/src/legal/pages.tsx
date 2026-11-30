@@ -129,13 +129,17 @@ export function termsView(): View {
         and games in {O.appName}.
       </p>
       <p>
-        Diamonds you hold, including diamonds received as gifts, can be withdrawn as money at the
-        rate and minimum shown in the app at the time of the request, through the payout methods the
-        app offers. Every withdrawal is reviewed. We may ask you to verify your identity and may
-        refuse or delay a withdrawal connected to fraud, chargebacks, refunds, money laundering, a
-        breach of these Terms, or a legal restriction. We may change the rate, minimum and methods
-        for future requests. A platform fee and, for agency members, an agency fee are taken from
-        gifts received, as shown in the app.
+        If you are a host in a {O.appName} host agency, the diamonds you hold, including diamonds
+        received as gifts, can be withdrawn as money in Bangladeshi taka (BDT, ৳). Withdrawals are
+        made in whole lakhs (multiples of 100,000 diamonds), at the rate per lakh for your host type
+        (video or audio) and the minimum shown in the app at the time of the request, through the
+        payout methods the app offers. You choose your host type when you join an agency; only{' '}
+        {O.appName} support can change it. Other accounts can't withdraw. Every withdrawal is
+        reviewed. We may ask you to verify your identity and may refuse or delay a withdrawal
+        connected to fraud, chargebacks, refunds, money laundering, a breach of these Terms, or a
+        legal restriction. We may change the rate, minimum and methods for future requests. A
+        platform fee and, for agency members, an agency fee are taken from gifts received, as shown
+        in the app.
       </p>
       <p>
         Diamonds are not a bank deposit and earn no interest. If your account is deleted or
@@ -199,10 +203,11 @@ export function termsView(): View {
 
       <h2>11. Ending your account</h2>
       <p>
-        You can delete your account at any time in the app (Settings → Delete account) or on the{' '}
-        <a href="/delete-account">account deletion page</a>. We may suspend or end your access if
-        you break these Terms or the law, or to protect other users or {O.appName}. If you believe
-        we made a mistake, email <Mail to={O.supportEmail} /> and we will review it.
+        You can ask us to delete your account at any time on the{' '}
+        <a href="/delete-account">account deletion page</a> or by emailing{' '}
+        <Mail to={O.supportEmail} />. We may suspend or end your access if you break these Terms or
+        the law, or to protect other users or {O.appName}. If you believe we made a mistake, email{' '}
+        <Mail to={O.supportEmail} /> and we will review it.
       </p>
 
       <h2>12. Disclaimers and liability</h2>
@@ -288,7 +293,7 @@ export function privacyView(): View {
           <b>Purchases and payouts:</b> your diamond purchases (Google Play and App Store send us a
           receipt, never your card details), your diamond balance and history, and for withdrawals
           the payout details you enter (for example a mobile wallet or bank account number, the
-          account holder's name, or a PayPal email).
+          account holder's name).
         </li>
         <li>
           <b>Device and technical data:</b> a random ID created when the app is installed, a push
@@ -343,6 +348,12 @@ export function privacyView(): View {
         Private messages may contain phone numbers. Be careful what you share with people you don't
         know.
       </p>
+      <p>
+        You can unsend a private message you sent: both of you then see that it was unsent instead
+        of its text or photo. We keep its content on our servers so a report about it can still be
+        reviewed, until you delete your account. A notification already delivered to the recipient's
+        phone can't be taken back.
+      </p>
 
       <h2>Who we share it with</h2>
       <ul>
@@ -372,8 +383,8 @@ export function privacyView(): View {
           uploads.
         </li>
         <li>
-          <b>Banks, mobile wallet operators and PayPal</b> receive the payout details needed to send
-          a withdrawal you ask for.
+          <b>Banks and mobile wallet operators</b> receive the payout details needed to send a
+          withdrawal you ask for.
         </li>
         <li>
           <b>Agency owners</b> see the earnings and live time of hosts in their agency.
@@ -407,18 +418,20 @@ export function privacyView(): View {
 
       <h2>Deleting your account</h2>
       <p>
-        Delete your account in the app (Settings → Delete account), or ask on the{' '}
-        <a href="/delete-account">account deletion page</a>. We then remove your profile details,
-        follows, blocks, posts, comments, likes, the text and photos of messages you sent, your
-        uploads and your sign-in. We keep the financial records and safety records described above.
-        Diamonds left in the account are forfeited. A withdrawal under review must finish first.
+        Ask on the <a href="/delete-account">account deletion page</a>, or email{' '}
+        <Mail to={O.privacyEmail} /> from the email on your account or with your numeric ID. We then
+        remove your profile details, follows, blocks, posts, comments, likes, the text and photos of
+        messages you sent, your uploads and your sign-in. We keep the financial records and safety
+        records described above. Diamonds left in the account are forfeited. A withdrawal under
+        review must finish first.
       </p>
 
       <h2>Your rights</h2>
       <p>
         Depending on where you live, you may have the right to access, correct, delete or export
         your data, to object to or restrict how we use it, and to withdraw consent. You can edit
-        your profile and delete your account in the app; for anything else, email{' '}
+        your profile in the app and ask for deletion on the{' '}
+        <a href="/delete-account">account deletion page</a>; for anything else, email{' '}
         <Mail to={O.privacyEmail} /> from the email on your account or with your numeric ID. We may
         ask you to confirm the account is yours, and we answer within 30 days. You can also complain
         to your data protection authority.
@@ -664,13 +677,11 @@ export function deleteAccountView(state: DeletionFormState = { kind: 'form' }): 
       <p>
         You can delete your {O.appName} account (developer: {O.name}) at any time.
       </p>
-      <h2>Fastest: in the app</h2>
+      <h2>Request deletion</h2>
       <p>
-        Open {O.appName}, go to <b>Me → Settings → Delete account</b>, and confirm. This works even
-        if your account is banned.
+        Fill in the form below, or email <Mail to={O.supportEmail} /> from the email on your
+        account. This works even if your account is banned.
       </p>
-
-      <h2>Without the app</h2>
       {state.kind === 'sent' ? (
         <p class="notice">
           We received your request. We will match it to an account, may contact you to confirm it is

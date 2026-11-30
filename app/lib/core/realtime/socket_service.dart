@@ -30,6 +30,7 @@ class SocketService {
     'chat:read',
     'chat:typing',
     'chat:message_removed',
+    'chat:message_unsent',
     'notification:new',
     'wallet:updated',
     'rooms:upserted',

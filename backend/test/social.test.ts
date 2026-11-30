@@ -202,3 +202,56 @@ describe('account deletion', () => {
     expect((await h.api.get('/v1/me').set(h.as('leaver'))).status).toBe(401);
   });
 });
+
+describe('unsend', () => {
+  const send = (from: string, to: string, text: string) =>
+    h.api.post('/v1/chat/messages').set(h.as(from)).send({ toUserId: to, type: 'text', text });
+
+  it('shows a placeholder to both sides and in the preview; only the sender may', async () => {
+    const first = await send('ann', 'cat', 'first one');
+    const last = await send('ann', 'cat', 'regret this');
+    const id = last.body.message.id as string;
+    const conv = last.body.message.conversationId as string;
+
+    // Not the sender (the recipient, or an outsider): 404.
+    await h.api.post(`/v1/chat/messages/${id}/unsend`).set(h.as('cat')).expect(404);
+    await h.api.post(`/v1/chat/messages/${id}/unsend`).set(h.as('ben')).expect(404);
+
+    await h.api.post(`/v1/chat/messages/${id}/unsend`).set(h.as('ann')).expect(204);
+    // A repeat is a no-op.
+    await h.api.post(`/v1/chat/messages/${id}/unsend`).set(h.as('ann')).expect(204);
+
+    for (const uid of ['ann', 'cat']) {
+      const thread = await h.api.get(`/v1/chat/conversations/${conv}/messages`).set(h.as(uid));
+      const row = thread.body.items.find((m: { id: string }) => m.id === id);
+      expect(row).toMatchObject({ unsent: true, text: null, mediaUrl: null });
+      const other = thread.body.items.find((m: { id: string }) => m.id === first.body.message.id);
+      expect(other).toMatchObject({ unsent: false, text: 'first one' });
+    }
+    const inbox = await h.api.get('/v1/chat/conversations').set(h.as('cat'));
+    const preview = inbox.body.items.find((c: { id: string }) => c.id === conv);
+    expect(preview.lastMessage.text).toBe('Message unsent');
+
+    // The content stays on the server, so a report filed afterwards still has it.
+    const report = await h.api
+      .post('/v1/reports')
+      .set(h.as('cat'))
+      .send({ targetType: 'dm', targetId: id, reason: 'harassment' });
+    expect(report.status).toBe(201);
+    const stored = await h.ctx.col.reports.findOne({ targetId: id });
+    expect(stored!.snapshot).toMatchObject({ authorId: 'ann', text: 'regret this' });
+  });
+
+  it('unsending an older message leaves the preview alone', async () => {
+    const old = await send('cat', 'ann', 'older');
+    await send('cat', 'ann', 'newest');
+    await h.api
+      .post(`/v1/chat/messages/${old.body.message.id}/unsend`)
+      .set(h.as('cat'))
+      .expect(204);
+    const conv = await h.ctx.col.conversations.findOne({
+      participants: { $all: ['ann', 'cat'] },
+    });
+    expect(conv!.lastMessage!.text).toBe('newest');
+  });
+});

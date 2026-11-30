@@ -35,6 +35,8 @@ export interface AdminUser {
     liveSeconds: number;
   };
   ban: { reason: string; until: string | null; by: string; at: string } | null;
+  /** Staff locked this user from sending gifts (`gifts.block`). */
+  giftBlock?: { reason: string; by: string; at: string } | null;
   agencyId: string | null;
   liveRoomId: string | null;
   createdAt: string;

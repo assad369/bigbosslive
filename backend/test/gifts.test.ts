@@ -694,3 +694,74 @@ describe('admin gift history', () => {
     expect(row.counterparty).toMatchObject({ id: sender });
   });
 });
+
+describe('staff gift lock', () => {
+  it('refuses a locked sender before anything is charged; receiving still works', async () => {
+    await h.user('gl-mod', { adminRole: 'moderator' });
+    await h.user('gl-support', { adminRole: 'support' });
+    const { sender, receiver } = await pair(5000);
+
+    // Support can't lock; a moderator can, with a reason.
+    await h.api
+      .post(`/v1/admin/users/${sender}/gift-block`)
+      .set(h.as('gl-support', 'support'))
+      .send({ reason: 'chargeback abuse' })
+      .expect(403);
+    await h.api
+      .post(`/v1/admin/users/${sender}/gift-block`)
+      .set(h.as('gl-mod', 'moderator'))
+      .send({ reason: 'x' })
+      .expect(422);
+    const locked = await h.api
+      .post(`/v1/admin/users/${sender}/gift-block`)
+      .set(h.as('gl-mod', 'moderator'))
+      .send({ reason: 'chargeback abuse' });
+    expect(locked.status).toBe(200);
+    expect(locked.body.block).toMatchObject({ by: 'gl-mod', reason: 'chargeback abuse' });
+
+    const me = await h.api.get('/v1/me').set(h.as(sender));
+    expect(me.body.user.giftSendBlocked).toBe(true);
+
+    const res = await h.api
+      .post('/v1/gifts/send')
+      .set(h.as(sender))
+      .set('Idempotency-Key', key())
+      .send({ giftId, quantity: 1, receiverIds: [receiver] });
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('gift_send_blocked');
+    expect((await h.ctx.col.users.findOne({ _id: sender }))!.wallet.diamonds).toBe(5000);
+    expect(await h.ctx.col.giftTransactions.countDocuments({ senderId: sender })).toBe(0);
+    expect(await h.ctx.col.ledger.countDocuments({ userId: sender })).toBe(0);
+
+    // The locked user can still receive.
+    const { sender: other } = await pair(5000);
+    await h.api
+      .post('/v1/gifts/send')
+      .set(h.as(other))
+      .set('Idempotency-Key', key())
+      .send({ giftId, quantity: 1, receiverIds: [sender] })
+      .expect(200);
+
+    await h.api
+      .delete(`/v1/admin/users/${sender}/gift-block`)
+      .set(h.as('gl-mod', 'moderator'))
+      .expect(204);
+    expect((await h.api.get('/v1/me').set(h.as(sender))).body.user.giftSendBlocked).toBe(false);
+    await h.api
+      .post('/v1/gifts/send')
+      .set(h.as(sender))
+      .set('Idempotency-Key', key())
+      .send({ giftId, quantity: 1, receiverIds: [receiver] })
+      .expect(200);
+    expect(await h.ctx.col.auditLogs.countDocuments({ action: /^user\.gift_/ })).toBe(2);
+  });
+
+  it('404s for an unknown user', async () => {
+    await h.user('gl-admin', { adminRole: 'admin' });
+    await h.api
+      .post('/v1/admin/users/nobody-here/gift-block')
+      .set(h.as('gl-admin', 'admin'))
+      .send({ reason: 'testing it' })
+      .expect(404);
+  });
+});

@@ -18,7 +18,8 @@ export const rechargePackageInput = z.object({
   sku: z.string().trim().min(1).max(100),
   diamonds: z.number().int().positive(),
   bonusDiamonds: z.number().int().min(0).default(0),
-  priceUsd: z.number().positive(),
+  /** Fallback price in BDT, shown only when the store price can't load. */
+  priceBdt: z.number().positive(),
   active: z.boolean().default(true),
   sortOrder: z.number().int().default(0),
 });

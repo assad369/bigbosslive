@@ -48,7 +48,7 @@ import {
   type Gift,
 } from '@bigboss/shared';
 import { get, send } from '../../lib/api';
-import { diamonds, money, num } from '../../lib/format';
+import { bdt, diamonds, num } from '../../lib/format';
 import { ActionButton, FilterBar, PageHeader, ToggleSwitch, VipTag } from '../../components/common';
 import { AssignDecorationModal } from '../../components/AssignDecorationModal';
 import { cosmeticTypeLabel } from '../../lib/decorations';
@@ -1081,7 +1081,7 @@ interface PackageRow {
   sku: string;
   diamonds: number;
   bonusDiamonds: number;
-  priceUsd: number;
+  priceBdt: number;
   active: boolean;
   sortOrder: number;
 }
@@ -1122,7 +1122,7 @@ export function PackagesPage() {
               dataIndex: 'bonusDiamonds',
               render: (b: number) => (b ? `+${diamonds(b)}` : '—'),
             },
-            { title: 'Price', dataIndex: 'priceUsd', render: money },
+            { title: 'Fallback price', dataIndex: 'priceBdt', render: bdt },
             {
               title: 'Active',
               dataIndex: 'active',
@@ -1166,8 +1166,13 @@ export function PackagesPage() {
               <Form.Item name="bonusDiamonds" label="Bonus">
                 <InputNumber min={0} />
               </Form.Item>
-              <Form.Item name="priceUsd" label="Price (USD)" rules={[{ required: true }]}>
-                <InputNumber min={0.01} step={0.01} />
+              <Form.Item
+                name="priceBdt"
+                label="Price (BDT)"
+                tooltip="Shown only when the store price can't load; the store price always wins"
+                rules={[{ required: true }]}
+              >
+                <InputNumber min={1} step={1} prefix="৳" />
               </Form.Item>
             </Space>
             <Space size="large">

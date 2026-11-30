@@ -43,8 +43,11 @@ const LABELS: Record<string, string> = {
   platformFeeRate: 'Platform fee on gifts, every receiver (0–0.9; 0.02 = 2%)',
   maxAgencyRate: 'Max agency commission (0–0.5)',
   receivedLevelWeight: 'Level points per diamond received',
-  diamondsPerUsd: 'Diamonds per 1 USD (withdrawals)',
-  minWithdrawDiamonds: 'Minimum withdrawal (diamonds)',
+  videoBdtPerLakh: 'Withdrawal: BDT per 1 lakh diamonds, agency video host',
+  audioBdtPerLakh: 'Withdrawal: BDT per 1 lakh diamonds, agency audio host',
+  withdrawStepDiamonds:
+    'Withdrawal step in diamonds (amounts must be whole multiples; 100000 = 1 lakh)',
+  minWithdrawDiamonds: 'Minimum withdrawal in diamonds (a whole multiple of the step)',
   maxGiftQuantity: 'Max gift quantity per send',
   maxGiftReceivers: 'Max receivers per gift send (Everyone in a live)',
   diamondsPerStar: 'Diamonds per star shown next to wallet balances',

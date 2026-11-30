@@ -4,6 +4,7 @@ import '../core/config/legal.dart';
 import '../core/network/api_client.dart';
 import '../core/utils/json.dart';
 import '../features/coin_bag/coin_bag_models.dart';
+import '../features/wallet/withdrawal_rules.dart';
 import '../models/models.dart';
 
 /// Typed wrappers over the REST API, one per domain. Screens never touch [ApiClient] directly.
@@ -31,8 +32,6 @@ class AccountRepository {
     file: file,
     contentType: contentType ?? _mime(file.path),
   );
-
-  Future<void> deleteAccount() => _api.delete('/me');
 
   /// The consent screen: the current Terms version.
   Future<MeUser> consent() async {
@@ -566,6 +565,10 @@ class EconomyRepository {
   Future<List<Json>> withdrawals() async =>
       (await _api.get('/withdrawals')).list('items', (j) => j);
 
+  /// Who may withdraw, at which rate per lakh, in which steps.
+  Future<WithdrawalQuote> withdrawalQuote() async =>
+      WithdrawalQuote.fromJson(await _api.get('/withdrawals/quote'));
+
   /// AsadSoft games, each with its lock for me. [inLive] lists the live room's games.
   Future<List<GameInfo>> games({bool inLive = false}) async => (await _api.get(
     '/games',
@@ -605,13 +608,23 @@ class AgencyRepository {
     return m == null ? null : AgencyMembership.fromJson(m);
   }
 
-  Future<void> apply(String agencyId) => _api.post('/agencies/$agencyId/join');
+  /// Apply to an agency as a `video` or `audio` host (sets the withdrawal rate).
+  Future<void> apply(String agencyId, {required String hostType}) =>
+      _api.post('/agencies/$agencyId/join', body: {'hostType': hostType});
   Future<void> leave() => _api.post('/agencies/leave');
   Future<List<AgencyInvitation>> myInvitations() async =>
       (await _api.get('/agencies/invitations'))
           .list('items', AgencyInvitation.fromJson);
-  Future<void> respondInvitation(String id, {required bool accept}) =>
-      _api.post('/agencies/invitations/$id', body: {'accept': accept});
+
+  /// Accepting names the host type (`video` / `audio`) picked in the join dialog.
+  Future<void> respondInvitation(
+    String id, {
+    required bool accept,
+    String? hostType,
+  }) => _api.post(
+    '/agencies/invitations/$id',
+    body: {'accept': accept, 'hostType': ?hostType},
+  );
 
   // Owner and agency admins
   Future<AgencyDashboard> dashboard() async =>
@@ -740,6 +753,10 @@ class SocialRepository {
   );
   Future<void> markRead(String conversationId) =>
       _api.post('/chat/conversations/$conversationId/read');
+
+  /// Takes back a message the caller sent; both sides then see a placeholder.
+  Future<void> unsend(String messageId) =>
+      _api.post('/chat/messages/$messageId/unsend');
 
   Future<Paged<FeedPost>> feed(
     String tab, {

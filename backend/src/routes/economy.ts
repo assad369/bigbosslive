@@ -6,6 +6,7 @@ import {
   COSMETIC_TYPES,
   EQUIPPABLE_COSMETIC_TYPES,
   GAME_ID_PATTERN,
+  HOST_TYPES,
   MAX_VIP_TIER,
   SHORT_ID_PATTERN,
 } from '@bigboss/shared';
@@ -86,7 +87,7 @@ export function economyRoutes(ctx: Ctx): Router {
         sku: p.sku,
         diamonds: p.diamonds,
         bonusDiamonds: p.bonusDiamonds,
-        priceUsd: p.priceUsd,
+        priceBdt: p.priceBdt,
       })),
     });
   });
@@ -257,8 +258,17 @@ export function economyRoutes(ctx: Ctx): Router {
 
   r.post('/agencies/invitations/:id', async (req, res) => {
     const { id } = parseParams(req, idParams);
-    const { accept } = parseBody(req, z.object({ accept: z.boolean() }));
-    await agencies.respondInvitation(currentUser(req).uid, toObjectId(id), accept);
+    // `hostType` is optional so older apps still work; staff set it later for them.
+    const { accept, hostType } = parseBody(
+      req,
+      z.object({ accept: z.boolean(), hostType: z.enum(HOST_TYPES).nullish() }),
+    );
+    await agencies.respondInvitation(
+      currentUser(req).uid,
+      toObjectId(id),
+      accept,
+      hostType ?? null,
+    );
     res.status(204).end();
   });
 
@@ -380,7 +390,12 @@ export function economyRoutes(ctx: Ctx): Router {
   // Declared after the literal /agencies/* paths so "top", "mine" etc. never match :id.
   r.post('/agencies/:id/join', async (req, res) => {
     const { id } = parseParams(req, idParams);
-    await agencies.requestToJoin(currentUser(req).uid, toObjectId(id));
+    // Older apps post no body: Express 5 then leaves `req.body` undefined.
+    const { hostType } = parseBody(
+      { body: req.body ?? {} } as typeof req,
+      z.object({ hostType: z.enum(HOST_TYPES).nullish() }),
+    );
+    await agencies.requestToJoin(currentUser(req).uid, toObjectId(id), hostType ?? null);
     res.status(202).end();
   });
 
@@ -391,9 +406,19 @@ export function economyRoutes(ctx: Ctx): Router {
       idempotencyKey(req),
       parseBody(req, withdrawalInput),
     );
-    res
-      .status(201)
-      .json({ id: String(w._id), status: w.status, diamonds: w.diamonds, amountUsd: w.amountUsd });
+    res.status(201).json({
+      id: String(w._id),
+      status: w.status,
+      diamonds: w.diamonds,
+      amountBdt: w.amountBdt,
+      bdtPerLakh: w.bdtPerLakh,
+      hostType: w.hostType,
+    });
+  });
+
+  /** Who may withdraw, at which rate, in which steps: the Withdraw screen reads it first. */
+  r.get('/withdrawals/quote', async (req, res) => {
+    res.json(await withdrawals.quote(currentUser(req).uid));
   });
 
   r.get('/withdrawals', async (req, res) => {

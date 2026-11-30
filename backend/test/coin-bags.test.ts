@@ -156,6 +156,22 @@ describe('coin bags', () => {
     await h.ctx.services.live.end(r.oid, 'host', r.host);
   });
 
+  it('refuses a user staff locked from gifting', async () => {
+    const r = await room(1);
+    const [viewer] = r.viewers;
+    await h.ctx.services.users.blockGifting(viewer!, 'abuse', 'staff');
+    const res = await release(viewer!, r.roomId);
+    expect(res.status).toBe(403);
+    expect(res.body.error.code).toBe('gift_send_blocked');
+    expect(await wallet(viewer!)).toBe(50_000);
+    const config = await h.api.get('/v1/coin-bags/config').set(h.as(viewer!));
+    expect(config.body).toMatchObject({
+      canRelease: false,
+      refusal: { code: 'gift_send_blocked' },
+    });
+    await h.ctx.services.live.end(r.oid, 'host', r.host);
+  });
+
   it('grabs once per person after the countdown; the last share finishes the bag', async () => {
     const r = await room(6);
     const [releaser, ...grabbers] = r.viewers;

@@ -52,6 +52,23 @@ export type BadgeBlendMode = (typeof BADGE_BLEND_MODES)[number];
 export const ROOM_TYPES = ['video', 'audio'] as const;
 export type RoomType = (typeof ROOM_TYPES)[number];
 
+/**
+ * An agency host's type, picked when they apply (or accept an invitation) and changed only by
+ * platform staff. It sets their withdrawal rate (`economy.videoBdtPerLakh` / `audioBdtPerLakh`).
+ */
+export const HOST_TYPES = ['video', 'audio'] as const;
+export type HostType = (typeof HOST_TYPES)[number];
+
+/** Withdrawal rates are quoted per lakh (100,000) diamonds, paid in BDT (৳). */
+export const LAKH = 100_000;
+
+/**
+ * BDT paid for `diamonds` at `bdtPerLakh`, rounded down to the paisa. Computed in integer paisa
+ * so 1 lakh at ৳900 is exactly 900 (no float drift).
+ */
+export const bdtPayout = (diamonds: number, bdtPerLakh: number): number =>
+  Math.floor((diamonds * Math.round(bdtPerLakh * 100)) / LAKH) / 100;
+
 export const ROOM_STATUSES = ['live', 'ended'] as const;
 export type RoomStatus = (typeof ROOM_STATUSES)[number];
 
@@ -329,6 +346,7 @@ export const AGENCY_AUDIT_ACTIONS = [
   'admin_promoted',
   'admin_demoted',
   'target_updated',
+  'host_type_set',
 ] as const;
 export type AgencyAuditAction = (typeof AGENCY_AUDIT_ACTIONS)[number];
 
@@ -352,6 +370,8 @@ export const SOCKET = {
     chatRead: 'chat:read',
     /** A message moderation removed for both sides: `{ conversationId, messageId }`. */
     chatMessageRemoved: 'chat:message_removed',
+    /** The sender unsent a message; both sides show a placeholder: `{ conversationId, messageId }`. */
+    chatMessageUnsent: 'chat:message_unsent',
     /** Client → server and relayed to the peer. */
     chatTyping: 'chat:typing',
     notification: 'notification:new',

@@ -210,12 +210,15 @@ await withDb(async (db) => {
   }
   for (let i = 0; i < 5; i++) {
     const u = users[i + 2]!;
+    const lakhs = 1 + rand(5);
     await db.col.withdrawals
       .insertOne({
         _id: new ObjectId(),
         userId: u._id,
-        diamonds: 50_000 + rand(200_000),
-        amountUsd: 5 + rand(20),
+        diamonds: lakhs * 100_000,
+        amountBdt: lakhs * 800,
+        bdtPerLakh: 800,
+        hostType: 'audio',
         method: 'mobile_wallet',
         account: { provider: 'bKash', number: `017${10000000 + rand(89999999)}` },
         status: 'pending',

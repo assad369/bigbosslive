@@ -10,6 +10,7 @@ import type {
   Currency,
   GameTxKind,
   GameTxStatus,
+  HostType,
   LedgerReason,
   LiveEndReason,
   MessageType,
@@ -62,6 +63,11 @@ export interface UserDoc {
    * is refused at the wallet callback; wins, refunds and claw-backs still apply.
    */
   gamesBlock?: { at: Date; by: string; reason: string } | null;
+  /**
+   * Locked from sending gifts by staff (`gifts.block`). `GiftsService.send` refuses before
+   * anything is charged, and coin bag release is refused too. Receiving is unaffected.
+   */
+  giftBlock?: { at: Date; by: string; reason: string } | null;
   isAgent: boolean;
   wallet: { diamonds: number; agentStock: number };
   stats: {
@@ -396,7 +402,8 @@ export interface RechargePackageDoc {
   sku: string;
   diamonds: number;
   bonusDiamonds: number;
-  priceUsd: number;
+  /** Shown only when the store price can't load; the store price (in the user's currency) wins. */
+  priceBdt: number;
   active: boolean;
   sortOrder: number;
 }
@@ -505,6 +512,11 @@ export interface AgencyMemberDoc {
   locked: boolean;
   /** Daily live-time goal the owner set for this host, in minutes. */
   dailyTargetMinutes: number | null;
+  /**
+   * Video or audio host: picked by the host when applying or accepting an invitation, changed
+   * only by platform staff. Sets the withdrawal rate; null (older members) can't withdraw.
+   */
+  hostType?: HostType | null;
   joinedAt: Date;
   /** Current accounting period, "YYYY-MM" in the agency timezone. */
   periodKey: string;
@@ -520,6 +532,8 @@ export interface AgencyRequestDoc {
   agencyId: ObjectId;
   userId: string;
   status: 'pending' | 'approved' | 'rejected' | 'cancelled';
+  /** The host type the applicant picked (null from older apps); copied onto the membership. */
+  hostType?: HostType | null;
   createdAt: Date;
   decidedAt: Date | null;
 }
@@ -574,7 +588,15 @@ export interface WithdrawalDoc {
   _id: ObjectId;
   userId: string;
   diamonds: number;
-  amountUsd: number;
+  /** Payout in BDT, priced at request time. Null on requests from before payouts were in taka. */
+  amountBdt: number | null;
+  /** BDT per lakh diamonds used for `amountBdt`. */
+  bdtPerLakh: number | null;
+  /** The agency host type that set the rate. */
+  hostType: HostType | null;
+  /** The dollar figure of a request made before BDT (migration); never returned by the API. */
+  legacyAmountUsd?: number;
+  /** `paypal` only on legacy rows; new requests can't use it. */
   method: 'bank' | 'mobile_wallet' | 'paypal' | 'other';
   account: Record<string, string>;
   status: WithdrawalStatus;
@@ -590,7 +612,14 @@ export interface ConversationDoc {
   /** Sorted pair of uids joined with ":" — unique. */
   key: string;
   participants: [string, string];
-  lastMessage: { text: string; senderId: string; type: MessageType; at: Date } | null;
+  lastMessage: {
+    /** The message shown; absent on conversations last written before it was stored. */
+    id?: ObjectId;
+    text: string;
+    senderId: string;
+    type: MessageType;
+    at: Date;
+  } | null;
   unread: Record<string, number>;
   updatedAt: Date;
   createdAt: Date;
@@ -607,6 +636,11 @@ export interface MessageDoc {
   deletedFor: string[];
   /** Set when moderation removed the message for both sides. Absent on older rows. */
   removedAt?: Date | null;
+  /**
+   * Set when the sender unsent it: both sides see a placeholder. `text` and `mediaUrl` stay
+   * here (never sent to clients again) so a report can still snapshot them.
+   */
+  unsentAt?: Date | null;
   createdAt: Date;
 }
 
