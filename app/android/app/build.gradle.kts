@@ -47,8 +47,8 @@ android {
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionCode = 2
+        versionName = "1.1.0"
         // App Links host for AndroidManifest.xml. Same flag the Dart side reads
         // (--dart-define=LINK_HOST=…); Flutter hands dart-defines to Gradle base64-encoded.
         manifestPlaceholders["linkHost"] = linkHost
