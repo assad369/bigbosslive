@@ -654,6 +654,11 @@ the full contract.
   `user:<uid>`. Emit through `ctx.realtime`, which uses the Redis adapter in production.
 - One-off jobs (`jobs/queue.ts`) and repeatable ticks (`jobs/scheduler.ts`) run on BullMQ, so
   they are leader-free across replicas. Without Redis they run in-process (dev only).
+- Production runs API replicas on several servers (`docker-compose.coolify.node.yml`) behind
+  HAProxy on Engine 1 (`docker-compose.coolify.edge.yml`); see `docs/COOLIFY.md` §10.1. Jobs run
+  only in the Engine 2 main app (`JOBS_ENABLED=false` on the nodes). Nothing may keep state in
+  process memory that another replica needs: share it through Redis or MongoDB. On SIGTERM a
+  replica fails `/readyz` for `SHUTDOWN_DRAIN_SECONDS` before closing.
 
 ## Admin dashboard (`admin/`)
 

@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import client from 'prom-client';
 import type { Ctx } from './context.js';
+import type { DrainState } from './lib/drain-state.js';
 import {
   createRateLimiter,
   errorHandler,
@@ -25,7 +26,7 @@ import { sightguardWebhookRoute } from './routes/sightguard.js';
 import { socialRoutes } from './routes/social.js';
 import { docsRoutes } from './routes/docs.js';
 
-export function createApp(ctx: Ctx): Express {
+export function createApp(ctx: Ctx, opts: { drain?: DrainState } = {}): Express {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', ctx.env.TRUST_PROXY);
@@ -82,6 +83,10 @@ export function createApp(ctx: Ctx): Express {
     res.json({ status: 'ok' });
   });
   app.get('/readyz', async (_req, res) => {
+    if (opts.drain?.draining) {
+      res.status(503).json({ draining: true });
+      return;
+    }
     const [mongo, redis] = await Promise.all([
       ctx.db.ping(),
       ctx.redis

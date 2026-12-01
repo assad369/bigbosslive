@@ -12,10 +12,10 @@ function prettyAvailable(): boolean {
   }
 }
 
-export function createLogger(opts: { level: string; pretty?: boolean }): Logger {
+export function createLogger(opts: { level: string; pretty?: boolean; instance?: string }): Logger {
   return pino({
     level: opts.level,
-    base: { service: 'bigboss-backend' },
+    base: { service: 'bigboss-backend', ...(opts.instance ? { instance: opts.instance } : {}) },
     timestamp: pino.stdTimeFunctions.isoTime,
     redact: {
       paths: [

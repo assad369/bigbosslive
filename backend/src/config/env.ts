@@ -102,6 +102,13 @@ const EnvSchema = z.object({
   GAMES_REPORT_TIMEZONE: z.string().default('Asia/Dhaka'),
 
   JOBS_ENABLED: bool.default(true),
+  /**
+   * Seconds `/readyz` answers 503 after SIGTERM before the server closes, so a load balancer
+   * checking readiness takes this replica out of rotation first. 0 (one server) closes at once.
+   */
+  SHUTDOWN_DRAIN_SECONDS: z.coerce.number().int().min(0).max(60).default(0),
+  /** Names this process in logs when several replicas run (e.g. `e3-a`). */
+  INSTANCE_ID: z.string().max(64).optional(),
   AGENCY_RESET_TIMEZONE: z.string().default('Asia/Dhaka'),
 });
 

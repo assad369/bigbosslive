@@ -1,0 +1,59 @@
+# Edge load balancer for api replicas on several servers (behind the edge server's Traefik, which
+# terminates TLS). The entrypoint appends one `server` line per API_UPSTREAMS entry.
+# No per-IP limits here: every request arrives from Traefik. Per-user/IP limits live in the API.
+global
+  log stdout format raw local0 notice
+  maxconn 40000
+
+defaults
+  mode http
+  log global
+  option dontlognull
+  option dontlog-normal
+  # A replica that is down gets its queued requests re-sent elsewhere. Only failed connects are
+  # retried (HAProxy's default retry-on), so a non-idempotent request is never sent twice.
+  option redispatch
+  retries 2
+  timeout connect 5s
+  timeout client 125s
+  timeout server 125s
+  timeout http-request 15s
+  timeout http-keep-alive 65s
+  # Socket.IO: applies once a connection is upgraded (the server pings every 25s).
+  timeout tunnel 1h
+  timeout client-fin 10s
+
+frontend edge
+  bind :8080
+  http-request return status 200 content-type text/plain string "ok\n" if { path /lb-health }
+  # Scrape metrics per replica from inside the private network instead.
+  http-request deny deny_status 404 if { path /metrics }
+  # Traefik sets X-Forwarded-For to the address that connected to it and drops whatever the client
+  # sent. Behind Cloudflare that address is Cloudflare's, so the API would rate-limit and audit
+  # Cloudflare instead of the user. When it really is Cloudflare, use the client it reports.
+  acl via_cloudflare req.hdr_ip(x-forwarded-for,1) -f /etc/edge-lb/cloudflare-ips.lst
+  acl has_cf_client req.hdr(cf-connecting-ip) -m found
+  http-request set-header X-Forwarded-For %[req.hdr(cf-connecting-ip)] if via_cloudflare has_cf_client
+  # Append this hop: the API runs with TRUST_PROXY=2 (Traefik and edge-lb).
+  option forwardfor
+  default_backend api
+
+# Replica state for operators and Prometheus. Published on the private address only.
+frontend stats
+  bind :8404
+  http-request use-service prometheus-exporter if { path /metrics }
+  stats enable
+  stats uri /stats
+  stats refresh 5s
+
+backend api
+  # WebSockets stay on the replica they connected to; the Socket.IO Redis adapter makes any
+  # replica work, and the app uses the websocket transport only, so no sticky sessions are needed.
+  balance leastconn
+  # Readiness, not liveness: a replica that lost MongoDB/Redis or is draining (SIGTERM,
+  # SHUTDOWN_DRAIN_SECONDS) leaves rotation within ~6s and returns after two good checks,
+  # ramping up over 20s.
+  option httpchk
+  http-check send meth GET uri /readyz
+  http-check expect status 200
+  default-server check inter 3s fastinter 1s fall 2 rise 2 slowstart 20s maxconn 5000

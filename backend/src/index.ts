@@ -15,12 +15,17 @@ import { createS3Storage } from './infra/storage.js';
 import { createYouTubeGateway } from './infra/youtube.js';
 import { BullJobQueue, InlineJobQueue } from './jobs/queue.js';
 import { jobHandlers, TickScheduler } from './jobs/scheduler.js';
+import { DrainState } from './lib/drain-state.js';
 import { createLogger } from './lib/logger.js';
 import { attachSocketServer } from './realtime/socket.js';
 
 async function main(): Promise<void> {
   const env = loadEnv();
-  const log = createLogger({ level: env.LOG_LEVEL, pretty: env.NODE_ENV === 'development' });
+  const log = createLogger({
+    level: env.LOG_LEVEL,
+    pretty: env.NODE_ENV === 'development',
+    instance: env.INSTANCE_ID,
+  });
   client.collectDefaultMetrics({ prefix: 'bb_' });
 
   const db = await connectMongo(env.MONGODB_URI, env.MONGODB_DB);
@@ -76,7 +81,8 @@ async function main(): Promise<void> {
   }
   if (jobs instanceof InlineJobQueue) jobs.setHandlers(handlers);
 
-  const app = createApp(ctx);
+  const drain = new DrainState();
+  const app = createApp(ctx, { drain });
   const server = createServer(app);
   // Keep-alive longer than typical load-balancer idle timeouts (60s) to avoid 502s.
   server.keepAliveTimeout = 65_000;
@@ -91,10 +97,14 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    log.info({ signal }, 'shutting down');
-    const force = setTimeout(() => process.exit(1), 25_000);
+    const drainMs = env.SHUTDOWN_DRAIN_SECONDS * 1000;
+    log.info({ signal, drainSeconds: env.SHUTDOWN_DRAIN_SECONDS }, 'shutting down');
+    const force = setTimeout(() => process.exit(1), drainMs + 25_000);
     force.unref();
     try {
+      // Fail readiness first and keep serving, so the load balancer moves traffic elsewhere.
+      drain.draining = true;
+      if (drainMs > 0) await new Promise((resolve) => setTimeout(resolve, drainMs));
       await new Promise<void>((resolve) => io.close(() => resolve()));
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await scheduler.stop();

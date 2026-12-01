@@ -1,0 +1,25 @@
+# BigBoss Live: edge load balancer for the api replicas spread over several servers.
+#
+#   Coolify resource (on Engine 1) -> Build Pack: Docker Compose
+#   -> Docker Compose Location: /docker-compose.coolify.edge.yml · auto deploy off
+#   Domain: edge-lb -> https://bigbossapi.asadsoft.cloud:8080
+#
+# Traffic:  Cloudflare -> Traefik (TLS) -> edge-lb (HAProxy, leastconn, /readyz checks)
+#             --WireGuard--> api replicas of every node stack
+#
+# A replica that fails /readyz, or a whole server that disappears, leaves rotation within seconds
+# and comes back on its own. Walkthrough: docs/COOLIFY.md, "Several servers".
+
+services:
+  edge-lb:
+    build:
+      context: infra/coolify/edge-lb
+    environment:
+      # Every replica's private address, comma-separated.
+      API_UPSTREAMS: ${API_UPSTREAMS:?e.g. 10.90.0.3:4501,10.90.0.3:4502,10.90.0.4:4501,10.90.0.4:4502}
+    expose: ['8080']
+    # Stats page (/stats) and Prometheus metrics (/metrics), on the private address only.
+    # 8404-8464 on Engine 1 belong to the sibling apps' edges.
+    ports: ['${NODE_PRIVATE_IP:?WireGuard address of this server, e.g. 10.90.0.1}:8474:8404']
+    restart: unless-stopped
+    stop_grace_period: 30s

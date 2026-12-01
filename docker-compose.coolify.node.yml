@@ -1,0 +1,148 @@
+# BigBoss Live: two api replicas for one more server ("node"), one Coolify resource per server.
+#
+#   Coolify resource (on the node's server) -> Build Pack: Docker Compose
+#   -> Docker Compose Location: /docker-compose.coolify.node.yml · no domains
+#
+# Traffic:  Cloudflare -> Engine 1: Traefik (TLS) -> edge-lb (HAProxy) --WireGuard--> api-a / api-b here
+#
+# The replicas publish only on NODE_PRIVATE_IP (the server's WireGuard address), never on the public
+# interface. They use the same MongoDB, Redis and secrets as the main app on Engine 2: copy its
+# variables unchanged (infra/coolify/.env.coolify.node.example). Jobs stay in the main app.
+# Walkthrough: docs/COOLIFY.md, "Several servers".
+
+services:
+  api-a:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Two proxy hops in front of the API: Traefik and edge-lb on the edge server.
+      TRUST_PROXY: '2'
+      # Jobs and repeatable ticks run only in the main app on Engine 2.
+      JOBS_ENABLED: 'false'
+      INSTANCE_ID: ${NODE_NAME:?unique per server, e.g. e3}-a
+      # /readyz answers 503 for this long after SIGTERM, so edge-lb drains the replica first.
+      SHUTDOWN_DRAIN_SECONDS: ${SHUTDOWN_DRAIN_SECONDS:-10}
+      CORS_ORIGINS: ${CORS_ORIGINS:?admin origin, e.g. https://bigbosslive.asadsoft.cloud}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?https://bigbossapi.asadsoft.cloud}
+      LINK_SERVICE_KEY: ${LINK_SERVICE_KEY:?same as the main app and link-web}
+      MONGODB_URI: ${MONGODB_URI:?same as the main app}
+      REDIS_URL: ${REDIS_URL:?the main app Redis on its private address, redis://default:PASSWORD@10.90.0.2:6385/0}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?same as the main app}
+      FIREBASE_SERVICE_ACCOUNT_BASE64: ${FIREBASE_SERVICE_ACCOUNT_BASE64:?same as the main app}
+      LIVEKIT_URL: ${LIVEKIT_URL:?same as the main app}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?same as the main app}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?same as the main app}
+      MONGODB_DB: ${MONGODB_DB:-bigbosslive}
+      LIVEKIT_TOKEN_TTL_SECONDS: ${LIVEKIT_TOKEN_TTL_SECONDS:-21600}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
+      STORAGE_SETTINGS_PASSCODE: ${STORAGE_SETTINGS_PASSCODE:-}
+      GOOGLE_PLAY_PACKAGE_NAME: ${GOOGLE_PLAY_PACKAGE_NAME:-}
+      APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:-}
+      APPLE_ISSUER_ID: ${APPLE_ISSUER_ID:-}
+      APPLE_KEY_ID: ${APPLE_KEY_ID:-}
+      APPLE_PRIVATE_KEY_BASE64: ${APPLE_PRIVATE_KEY_BASE64:-}
+      APPLE_ENVIRONMENT: ${APPLE_ENVIRONMENT:-production}
+      SIGHTGUARD_ENABLED: ${SIGHTGUARD_ENABLED:-false}
+      SIGHTGUARD_API_URL: ${SIGHTGUARD_API_URL:-}
+      SIGHTGUARD_API_KEY: ${SIGHTGUARD_API_KEY:-}
+      SIGHTGUARD_WEBHOOK_SECRET: ${SIGHTGUARD_WEBHOOK_SECRET:-}
+      SIGHTGUARD_LIVEKIT_CONNECTION_ID: ${SIGHTGUARD_LIVEKIT_CONNECTION_ID:-}
+      SIGHTGUARD_CHAT_TIMEOUT_MS: ${SIGHTGUARD_CHAT_TIMEOUT_MS:-}
+      SIGHTGUARD_AUTO_BAN: ${SIGHTGUARD_AUTO_BAN:-}
+      SIGHTGUARD_VIDEO_ENABLED: ${SIGHTGUARD_VIDEO_ENABLED:-false}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      ASADSOFT_API_URL: ${ASADSOFT_API_URL:-}
+      ASADSOFT_API_KEY: ${ASADSOFT_API_KEY:-}
+      ASADSOFT_API_SECRET: ${ASADSOFT_API_SECRET:-}
+      ASADSOFT_WALLET_TOKEN: ${ASADSOFT_WALLET_TOKEN:-}
+      ASADSOFT_CALLBACK_IPS: ${ASADSOFT_CALLBACK_IPS:-}
+      GAMES_REPORT_TIMEZONE: ${GAMES_REPORT_TIMEZONE:-Asia/Dhaka}
+      AGENCY_RESET_TIMEZONE: ${AGENCY_RESET_TIMEZONE:-Asia/Dhaka}
+    # Private network only: edge-lb on the edge server reaches the replica here.
+    ports: ['${NODE_PRIVATE_IP:?WireGuard address of this server, e.g. 10.90.0.3}:4501:3000']
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/healthz']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    # Drain (SHUTDOWN_DRAIN_SECONDS) plus up to 25 s to close sockets, jobs and connections.
+    stop_grace_period: 40s
+
+  api-b:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Two proxy hops in front of the API: Traefik and edge-lb on the edge server.
+      TRUST_PROXY: '2'
+      # Jobs and repeatable ticks run only in the main app on Engine 2.
+      JOBS_ENABLED: 'false'
+      INSTANCE_ID: ${NODE_NAME:?unique per server, e.g. e3}-b
+      # /readyz answers 503 for this long after SIGTERM, so edge-lb drains the replica first.
+      SHUTDOWN_DRAIN_SECONDS: ${SHUTDOWN_DRAIN_SECONDS:-10}
+      CORS_ORIGINS: ${CORS_ORIGINS:?admin origin, e.g. https://bigbosslive.asadsoft.cloud}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?https://bigbossapi.asadsoft.cloud}
+      LINK_SERVICE_KEY: ${LINK_SERVICE_KEY:?same as the main app and link-web}
+      MONGODB_URI: ${MONGODB_URI:?same as the main app}
+      REDIS_URL: ${REDIS_URL:?the main app Redis on its private address, redis://default:PASSWORD@10.90.0.2:6385/0}
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?same as the main app}
+      FIREBASE_SERVICE_ACCOUNT_BASE64: ${FIREBASE_SERVICE_ACCOUNT_BASE64:?same as the main app}
+      LIVEKIT_URL: ${LIVEKIT_URL:?same as the main app}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?same as the main app}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?same as the main app}
+      MONGODB_DB: ${MONGODB_DB:-bigbosslive}
+      LIVEKIT_TOKEN_TTL_SECONDS: ${LIVEKIT_TOKEN_TTL_SECONDS:-21600}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-auto}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
+      STORAGE_SETTINGS_PASSCODE: ${STORAGE_SETTINGS_PASSCODE:-}
+      GOOGLE_PLAY_PACKAGE_NAME: ${GOOGLE_PLAY_PACKAGE_NAME:-}
+      APPLE_BUNDLE_ID: ${APPLE_BUNDLE_ID:-}
+      APPLE_ISSUER_ID: ${APPLE_ISSUER_ID:-}
+      APPLE_KEY_ID: ${APPLE_KEY_ID:-}
+      APPLE_PRIVATE_KEY_BASE64: ${APPLE_PRIVATE_KEY_BASE64:-}
+      APPLE_ENVIRONMENT: ${APPLE_ENVIRONMENT:-production}
+      SIGHTGUARD_ENABLED: ${SIGHTGUARD_ENABLED:-false}
+      SIGHTGUARD_API_URL: ${SIGHTGUARD_API_URL:-}
+      SIGHTGUARD_API_KEY: ${SIGHTGUARD_API_KEY:-}
+      SIGHTGUARD_WEBHOOK_SECRET: ${SIGHTGUARD_WEBHOOK_SECRET:-}
+      SIGHTGUARD_LIVEKIT_CONNECTION_ID: ${SIGHTGUARD_LIVEKIT_CONNECTION_ID:-}
+      SIGHTGUARD_CHAT_TIMEOUT_MS: ${SIGHTGUARD_CHAT_TIMEOUT_MS:-}
+      SIGHTGUARD_AUTO_BAN: ${SIGHTGUARD_AUTO_BAN:-}
+      SIGHTGUARD_VIDEO_ENABLED: ${SIGHTGUARD_VIDEO_ENABLED:-false}
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:-}
+      ASADSOFT_API_URL: ${ASADSOFT_API_URL:-}
+      ASADSOFT_API_KEY: ${ASADSOFT_API_KEY:-}
+      ASADSOFT_API_SECRET: ${ASADSOFT_API_SECRET:-}
+      ASADSOFT_WALLET_TOKEN: ${ASADSOFT_WALLET_TOKEN:-}
+      ASADSOFT_CALLBACK_IPS: ${ASADSOFT_CALLBACK_IPS:-}
+      GAMES_REPORT_TIMEZONE: ${GAMES_REPORT_TIMEZONE:-Asia/Dhaka}
+      AGENCY_RESET_TIMEZONE: ${AGENCY_RESET_TIMEZONE:-Asia/Dhaka}
+    # Private network only: edge-lb on the edge server reaches the replica here.
+    ports: ['${NODE_PRIVATE_IP:?WireGuard address of this server, e.g. 10.90.0.3}:4502:3000']
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://127.0.0.1:3000/healthz']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+    # Drain (SHUTDOWN_DRAIN_SECONDS) plus up to 25 s to close sockets, jobs and connections.
+    stop_grace_period: 40s

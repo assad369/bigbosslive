@@ -11,6 +11,7 @@ coverage/
 .env
 .env.*
 !.env.example
+!infra/coolify/.env.coolify.*.example
 *service-account*.json
 *.pem
 *.p12

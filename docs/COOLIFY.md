@@ -318,10 +318,8 @@ That exercises LiveKit tokens and the webhook end to end.
 - **Deploys and rollback:** every push to `main` redeploys. *Deployments* lists earlier builds,
   and you can redeploy any of them to roll back. Migrations only move forward, so write them to be
   backward compatible.
-- **Scaling:** one VPS runs one API container. BullMQ repeatable jobs and the Socket.IO Redis
-  adapter are already multi-replica safe, so you can add servers to Coolify later and deploy more
-  replicas with no code change. Keep `JOBS_ENABLED=true` unless you split out dedicated workers
-  (see [DEPLOYMENT.md](DEPLOYMENT.md#scaling-and-workers)).
+- **Scaling:** production runs API replicas on several servers behind an edge load balancer
+  (§10.1). Jobs (`JOBS_ENABLED=true`) run only in the main app on Engine 2.
 - **Metrics:** `/metrics` answers only requests that don't pass through the proxy. Scrape it from
   a container on the same Docker network (`http://<api-container>:3000/metrics`).
 - **Backups:** Atlas continuous backups and point-in-time restore are the financial record. Also
@@ -329,6 +327,68 @@ That exercises LiveKit tokens and the webhook end to end.
 - **Updates:** keep Ubuntu (`unattended-upgrades`) and Coolify (*Settings → Update*) current. The
   base images are pinned to major versions (`node:22-alpine`, `nginx:1.27-alpine`), so a redeploy
   picks up their patches.
+
+### 10.1 Several servers
+
+The API scales out to more Coolify servers behind a health-checking load balancer on an edge
+server, the same layout as the sibling apps (bdlive_pro). A replica or a whole node server can fail,
+or be redeployed, without users noticing.
+
+```
+ App ─► Cloudflare (proxied) ─► Engine 1: Traefik (TLS) ─► edge-lb:8080 (HAProxy, leastconn, /readyz checks)
+                                    │  WireGuard private network 10.90.0.0/24
+                                    ├─► Engine 3: api-a 10.90.0.3:4501, api-b :4502
+                                    └─► Engine 4: api-a 10.90.0.4:4501, api-b :4502
+ Engine 2: main API app (jobs, link-web's API_INTERNAL_URL, rollback target), admin, link-web, Redis
+```
+
+| File | Coolify resource | Server |
+|---|---|---|
+| `backend/Dockerfile` | main API app (jobs on, not in the edge pool) | Engine 2 |
+| `docker-compose.coolify.node.yml` | `api-a` + `api-b`, one resource per node server | Engines 3 and 4 |
+| `docker-compose.coolify.edge.yml` | `edge-lb`, domain `https://bigbossapi.asadsoft.cloud:8080` | Engine 1 |
+
+- **Private network:** the engines already share the WireGuard mesh `wg0` = `10.90.0.<engine
+  number>` (set up for bdlive_pro with its `wg-setup.sh`). `wg show wg0` on any server lists the
+  peers. Replicas publish only on that address; BigBoss uses ports 4501/4502 and the edge stats
+  port 8474 (the siblings own 4001–4401 and 8404–8464).
+- **Redis** stays on Engine 2. Replicas reach its public port on the WireGuard address
+  (`redis://default:PASSWORD@10.90.0.2:6385/0`), never on the public IP.
+- **Node stacks:** no domains. Environment: `infra/coolify/.env.coolify.node.example`. Every API
+  variable must equal the main app's. The compose file fixes `NODE_ENV=production`,
+  `TRUST_PROXY=2` (Traefik and edge-lb), `JOBS_ENABLED=false` and `INSTANCE_ID=<NODE_NAME>-a|b`.
+  Check from any server: `curl http://10.90.0.3:4501/readyz`.
+- **Drain:** on SIGTERM a replica answers 503 on `/readyz` for `SHUTDOWN_DRAIN_SECONDS` (10 on the
+  nodes) while still serving, so edge-lb stops routing to it before it closes. `/healthz` stays
+  200 throughout.
+- **Edge:** environment `infra/coolify/.env.coolify.edge.example`. `http://10.90.0.1:8474/stats`
+  (private network only) shows every replica and its check state; `/metrics` there is the
+  Prometheus endpoint. edge-lb returns 404 for the API's `/metrics`. For requests that arrived
+  through Cloudflare it puts `CF-Connecting-IP` in `X-Forwarded-For`, so rate limits, device
+  records and audit rows see the real client. It only trusts that header when the connection came
+  from a Cloudflare range (`infra/coolify/edge-lb/cloudflare-ips.lst`; refresh it if Cloudflare
+  changes its ranges). `bigboss-edge.asadsoft.cloud` is a second hostname for testing the edge.
+- **Cutover and rollback:** `bigbossapi.asadsoft.cloud` is a proxied Cloudflare A record pointing
+  at Engine 1 (`201.18.214.52`). To roll back, point it at Engine 2 (`187.127.204.252`): the main
+  app keeps its own domain and Traefik route. Sockets reconnect once.
+- **Deploys:** auto deploy is on for the main app and both node stacks, and off for the edge. A
+  push to `main` rebuilds them at the same moment: expect a minute or two of API errors and
+  dropped live rooms. For a release without that, turn auto deploy off on the node stacks and run
+  `COOLIFY_URL=… COOLIFY_TOKEN=… infra/coolify/rolling-deploy.sh <node-uuid> <node-uuid> <main-uuid>`,
+  which redeploys one resource at a time and waits for it to be healthy.
+- **Adding a server:** add it to the WireGuard mesh, create its node stack, append its addresses to
+  `API_UPSTREAMS` on the edge resource, and reload HAProxy in place on Engine 1 so open sockets
+  are kept (redeploying the edge resets every connection):
+
+  ```sh
+  C=$(docker ps -q -f name=edge-lb-<edge-uuid>)
+  docker exec $C sh -c 'printf "  server 10_90_0_5_4501 10.90.0.5:4501\n  server 10_90_0_5_4502 10.90.0.5:4502\n" >> /tmp/haproxy.cfg \
+    && haproxy -c -q -f /tmp/haproxy.cfg && kill -USR2 1'
+  ```
+- **Limits:** Redis, the jobs and the edge are single points; losing Engine 1 or Engine 2 is an
+  outage, losing a node server is not. MongoDB connections: `maxPoolSize` 50 per process (5
+  processes). In-process caches (the top-agencies ranking, 15 s; storage settings) can lag up to
+  their TTL on the replicas that didn't make the change.
 
 ## 11. Troubleshooting
 
