@@ -7,6 +7,7 @@ import { MongoClient } from 'mongodb';
  *
  *   node dist/cli/scripts/rewrite-media-urls.js            # dry run: what would change, per collection
  *   node dist/cli/scripts/rewrite-media-urls.js --apply    # write it
+ *   add --current to leave history collections (sessions, chats, logs, bets...) alone
  *
  * Every string field equal to a mapped base, or starting with `<base>/`, is
  * rewritten (the stored storage public URL included, unless it is encrypted).
@@ -27,8 +28,16 @@ export const MEDIA_HOSTS: Readonly<Record<string, string>> = {
   'https://pub-8cbf752cb1b54d43b60a90d5a3d43789.r2.dev': 'https://maya-media.asadsoft.cloud',
   'https://pub-4897f5fa9d1640f79814c2b451b428dd.r2.dev': 'https://bigboss-media.asadsoft.cloud',
   'https://pub-4449ffab22d74dcab7cc867ff46615d2.r2.dev': 'https://media.asadsoft.cloud',
+  'https://pub-96903321e76544ea8de2d62a7a1108eb.r2.dev': 'https://hello-media.asadsoft.cloud',
+  'https://pub-0e826cbd832141aea12461ec4056c795.r2.dev': 'https://proba-media.asadsoft.cloud',
+  'https://pub-cb50e77ae3eb47318caba67b669030d3.r2.dev': 'https://profilephoto-media.asadsoft.cloud',
+  'https://pub-95d0c4ecbf0e4f84a01a186efbd911e2.r2.dev': 'https://animatedframe-media.asadsoft.cloud',
 };
 const SKIP = /audit|ledger/i;
+/** With --current, history is left alone: only what apps show now (users, catalogs, settings, rooms, posts) moves. */
+const HISTORY = /log|session|duration|bet|batch|round|chat|message|link|participation|history|notification|transaction|txn|event|snapshot|record|report|contribution|earning|withdraw|purchase|sale|payment|order|receipt|ledger|audit/i;
+const PAUSE_EVERY = 200;
+const PAUSE_MS = 50;
 const HOST_RX = /https:\/\/pub-[0-9a-f]{32}\.r2\.dev/g;
 
 /** The rewritten string, or null when [s] is not under a mapped base. Pure. */
@@ -65,20 +74,22 @@ interface Stat {
   skipped?: boolean;
 }
 
-async function run(apply: boolean): Promise<void> {
+async function run(apply: boolean, current: boolean): Promise<void> {
   const uri = process.env.MONGODB_URI;
   if (!uri) throw new Error('MONGODB_URI is required');
   const client = new MongoClient(uri, { maxPoolSize: 3, appName: 'rewrite-media-urls' });
   await client.connect();
   try {
     const db = client.db(process.env.MONGODB_DB ?? 'bigbosslive');
-    console.log(JSON.stringify({ db: db.databaseName, apply }));
+    console.log(JSON.stringify({ db: db.databaseName, apply, current }));
     const names = (await db.listCollections({}, { nameOnly: true }).toArray())
       .map((c) => c.name)
       .filter((n) => !n.startsWith('system.'))
       .sort();
     const total = { docs: 0, urls: 0, applied: 0, unmapped: 0 };
+    let writes = 0;
     for (const name of names) {
+      if (current && HISTORY.test(name)) continue;
       const c = db.collection(name);
       const stat: Stat = { col: name, docs: 0, urls: 0, applied: 0, unmapped: 0, hosts: {}, fields: {} };
       const writable = !SKIP.test(name);
@@ -105,6 +116,7 @@ async function run(apply: boolean): Promise<void> {
         if (apply && writable) {
           const r = await c.updateOne(filter, { $set: set });
           if (r.modifiedCount === 1) stat.applied++;
+          if (++writes % PAUSE_EVERY === 0) await new Promise((res) => setTimeout(res, PAUSE_MS));
         }
       }
       if (stat.docs || stat.unmapped) {
@@ -116,14 +128,14 @@ async function run(apply: boolean): Promise<void> {
         total.unmapped += stat.unmapped;
       }
     }
-    console.log(JSON.stringify({ done: true, apply, ...total }));
+    console.log(JSON.stringify({ done: true, apply, current, ...total }));
   } finally {
     await client.close();
   }
 }
 
 try {
-  await run(process.argv.includes('--apply'));
+  await run(process.argv.includes('--apply'), process.argv.includes('--current'));
 } catch (err: unknown) {
   console.log(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
   process.exit(1);
