@@ -50,7 +50,7 @@ describe('admin creates agencies by owner short id', () => {
     expect(memberOwner.status).toBe(409);
   });
 
-  it('a new agency shows in the top slider straight away, ranked by its hosts\' combined balance', async () => {
+  it("a new agency shows in the top slider straight away, ranked by its hosts' combined balance", async () => {
     const rival = await h.api
       .post('/v1/admin/agencies')
       .set(admin())
@@ -58,7 +58,12 @@ describe('admin creates agencies by owner short id', () => {
     const top = await h.api.get('/v1/agencies/top').set(h.as('host-a'));
     // Both hold 0 diamonds: the bigger agency (Crown has host-c) comes first.
     expect(top.body.items.map((a: { name: string }) => a.name)).toEqual(['Crown', 'Rival']);
-    expect(top.body.items[1]).toMatchObject({ rank: 2, combinedDiamonds: 0, periodDiamonds: 0, memberCount: 0 });
+    expect(top.body.items[1]).toMatchObject({
+      rank: 2,
+      combinedDiamonds: 0,
+      periodDiamonds: 0,
+      memberCount: 0,
+    });
 
     // host-c (Crown's member) holds 700 diamonds; Rival earns 999 this month but its hosts hold nothing.
     const hostC = await h.ctx.col.users.findOne({ _id: 'host-c' });
@@ -77,15 +82,26 @@ describe('admin creates agencies by owner short id', () => {
     );
     h.clock.advance(20); // past the ranking cache
     const after = await h.api.get('/v1/agencies/top').set(h.as('host-a'));
-    expect(after.body.items[0]).toMatchObject({ name: 'Crown', rank: 1, combinedDiamonds: 700, periodDiamonds: 700 });
+    expect(after.body.items[0]).toMatchObject({
+      name: 'Crown',
+      rank: 1,
+      combinedDiamonds: 700,
+      periodDiamonds: 700,
+    });
     expect(after.body.items[1]).toMatchObject({ name: 'Rival', rank: 2, combinedDiamonds: 0 });
 
     // A month rollover zeroes the month counters but not the balance the slider shows.
-    await h.ctx.col.agencies.updateMany({}, { $set: { 'period.key': '2000-01', 'period.diamonds': 0 } });
+    await h.ctx.col.agencies.updateMany(
+      {},
+      { $set: { 'period.key': '2000-01', 'period.diamonds': 0 } },
+    );
     h.clock.advance(20);
     const nextMonth = await h.api.get('/v1/agencies/top').set(h.as('host-a'));
     expect(nextMonth.body.items[0]).toMatchObject({ name: 'Crown', combinedDiamonds: 700 });
-    await h.ctx.col.users.updateOne({ _id: 'host-c' }, { $set: { 'wallet.diamonds': hostC!.wallet.diamonds } });
+    await h.ctx.col.users.updateOne(
+      { _id: 'host-c' },
+      { $set: { 'wallet.diamonds': hostC!.wallet.diamonds } },
+    );
 
     await h.api
       .patch(`/v1/admin/agencies/${rivalId}`)

@@ -4,6 +4,7 @@ import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
+import android.provider.Settings
 import android.util.Rational
 import androidx.lifecycle.Lifecycle
 import io.flutter.embedding.android.FlutterActivity
@@ -11,7 +12,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 /**
- * Hosts Flutter and implements picture-in-picture for live rooms (`bigboss/pip`).
+ * Hosts Flutter and implements picture-in-picture for live rooms (`bigboss/pip`), and
+ * answers the device id for device bans (`bigboss/device`).
  *
  * Dart arms auto-enter while a live is active; leaving the app (Home, recents) then
  * shrinks the activity into the PiP window. API 31+ uses the system's auto-enter for
@@ -19,6 +21,7 @@ import io.flutter.plugin.common.MethodChannel
  */
 class MainActivity : FlutterActivity() {
     private var pipChannel: MethodChannel? = null
+    private var deviceChannel: MethodChannel? = null
     private var autoEnter = false
     private var aspect = Rational(9, 16)
 
@@ -45,11 +48,25 @@ class MainActivity : FlutterActivity() {
                 }
             }
         }
+        // ANDROID_ID for device bans (`DeviceIdentity`): per app signing key and user, and it
+        // survives a reinstall. The server only stores a hash of it.
+        deviceChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "bigboss/device").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "androidId" -> result.success(
+                        Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID),
+                    )
+                    else -> result.notImplemented()
+                }
+            }
+        }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         pipChannel?.setMethodCallHandler(null)
         pipChannel = null
+        deviceChannel?.setMethodCallHandler(null)
+        deviceChannel = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 

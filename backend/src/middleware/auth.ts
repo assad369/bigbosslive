@@ -1,9 +1,10 @@
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import type { AdminRole } from '@bigboss/shared';
+import type { AdminRole, BanDetails } from '@bigboss/shared';
 import type { Ctx } from '../context.js';
 import type { UserDoc } from '../db/schema.js';
 import { AppError, unauthorized } from '../lib/errors.js';
 import type { VerifiedToken } from '../infra/firebase.js';
+import { requestDevice, type DeviceKeys } from '../lib/device-identity.js';
 
 export interface AuthUser {
   uid: string;
@@ -11,7 +12,8 @@ export interface AuthUser {
   /** Admin role from the verified custom claim — the claim, not the Mongo mirror, is authoritative. */
   adminRole: AdminRole | null;
   user: UserDoc;
-  deviceId: string | null;
+  /** The phone the request comes from (hashed keys; all null without device headers). */
+  device: DeviceKeys;
 }
 
 declare module 'express-serve-static-core' {
@@ -30,12 +32,6 @@ function bearer(req: Request): string | null {
   if (!header?.startsWith('Bearer ')) return null;
   const token = header.slice(7).trim();
   return token || null;
-}
-
-export function normalizeDeviceId(raw: string | undefined): string | null {
-  if (!raw) return null;
-  const id = raw.trim().toLowerCase();
-  return /^[a-z0-9_\-:.]{6,128}$/.test(id) ? id : null;
 }
 
 async function verify(ctx: Ctx, req: Request): Promise<VerifiedToken> {
@@ -89,29 +85,37 @@ export function requireAuth(
         user.status = 'active';
         user.ban = null;
       } else {
-        throw new AppError(403, 'account_banned', 'This account is banned', {
-          reason: user.ban?.reason ?? null,
-          until: user.ban?.until ?? null,
-        });
+        throw accountBanned(user);
       }
     }
 
-    const deviceId = normalizeDeviceId(req.header('x-device-id'));
-    if (!opts.forDeletion && deviceId && (await ctx.services.moderation.isDeviceBanned(deviceId))) {
-      throw new AppError(403, 'device_banned', 'This device is banned');
-    }
+    // A blocked phone is refused whichever account it uses. Requests without a device id
+    // (the admin dashboard) are not device-gated.
+    const device = requestDevice(req);
+    if (!opts.forDeletion) await ctx.services.deviceBans.assertDeviceAllowed(device);
 
     // Only users on the maintenance access list get through (503 `maintenance`).
     if (!opts.duringMaintenance) await ctx.services.maintenance.assertOpen(user._id);
 
-    req.auth = { uid: user._id, token, adminRole: token.adminRole, user, deviceId };
+    req.auth = { uid: user._id, token, adminRole: token.adminRole, user, device };
 
+    // Fire-and-forget: bookkeeping must never fail a request.
+    ctx.services.devices.touch(user._id, device);
     if (now.getTime() - user.lastSeenAt.getTime() > LAST_SEEN_WRITE_INTERVAL_MS) {
-      // Fire-and-forget: presence bookkeeping must never fail a request.
       void ctx.services.users
-        .touch(user._id, deviceId, req.header('x-platform') ?? null)
+        .touch(user._id)
         .catch((err: unknown) => ctx.log.warn({ err }, 'touch failed'));
     }
     next();
   };
+}
+
+/** 403 `account_banned`, with the ban's reason and end (`BanDetails`). */
+export function accountBanned(user: Pick<UserDoc, 'ban'>): AppError {
+  const details: BanDetails = {
+    reason: user.ban?.reason ?? null,
+    until: user.ban?.until?.toISOString() ?? null,
+    scope: 'account',
+  };
+  return new AppError(403, 'account_banned', 'This account is banned', details);
 }

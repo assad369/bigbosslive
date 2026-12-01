@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:bigboss_live/core/device/device_identity.dart';
 import 'package:bigboss_live/core/network/api_client.dart';
 import 'package:bigboss_live/core/network/api_exception.dart';
 import 'package:dio/dio.dart';
@@ -51,21 +52,65 @@ DioException Function(RequestOptions) _fail(DioExceptionType type) =>
 (ApiClient, _Adapter) _client(
   List<Object Function(RequestOptions)> script, {
   void Function()? onMaintenance,
+  void Function(ApiException)? onBanned,
+  DeviceIdentity device = const DeviceIdentity.fixed('bb-install-d1'),
 }) {
   final adapter = _Adapter(script);
   final dio = Dio(BaseOptions(baseUrl: 'https://api.test/v1'))
     ..httpClientAdapter = adapter;
   final api = ApiClient(
-    deviceId: 'd1',
+    device: device,
     auth: _SignedOut(),
     dio: dio,
     retryDelay: Duration.zero,
     onMaintenance: onMaintenance,
+    onBanned: onBanned,
   );
   return (api, adapter);
 }
 
 void main() {
+  test('every request names this phone', () async {
+    final (api, adapter) = _client(
+      [
+        (_) => _json({'ok': true}),
+      ],
+      device: const DeviceIdentity(
+        installId: 'bb-install-1',
+        platformId: 'a1b2c3d4e5f60718',
+        platform: 'android',
+      ),
+    );
+    await api.get('/me');
+    final h = adapter.requests.single.headers;
+    expect(h['X-Device-Id'], 'bb-install-1');
+    expect(h['X-Device-Platform-Id'], 'a1b2c3d4e5f60718');
+    expect(h['X-Platform'], 'android');
+  });
+
+  test(
+    'a ban refusal is reported on any request; other 403s are not',
+    () async {
+      final bans = <ApiException>[];
+      final (api, _) = _client([
+        (_) => _json({
+          'error': {
+            'code': 'device_banned',
+            'message': 'This device is blocked',
+            'details': {'reason': 'Fraud', 'until': null, 'scope': 'device'},
+          },
+        }, 403),
+        (_) => _json({
+          'error': {'code': 'target_protected', 'message': 'No'},
+        }, 403),
+      ], onBanned: bans.add);
+      await expectLater(api.post('/gifts/send'), throwsA(isA<ApiException>()));
+      expect(bans.single.code, 'device_banned');
+      await expectLater(api.get('/me'), throwsA(isA<ApiException>()));
+      expect(bans, hasLength(1));
+    },
+  );
+
   test('a maintenance rejection is reported; other 503s are not', () async {
     var calls = 0;
     final (api, _) = _client([

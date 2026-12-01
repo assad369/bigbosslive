@@ -4,6 +4,8 @@ import {
   CURRENT_TERMS_VERSION,
   FIRST_SHORT_ID,
   SHORT_ID_PATTERN,
+  SOCKET,
+  type BanDetails,
 } from '@bigboss/shared';
 import type { Filter } from 'mongodb';
 import type { Ctx } from '../../context.js';
@@ -348,53 +350,79 @@ export class UsersService {
     return rows.map((r) => briefs.get(r.blockedId)).filter((b): b is UserBrief => Boolean(b));
   }
 
-  async touch(uid: string, deviceId: string | null, platform: string | null): Promise<void> {
-    const now = this.ctx.clock.now();
-    await this.col.updateOne({ _id: uid }, { $set: { lastSeenAt: now } });
-    if (deviceId) {
-      await this.ctx.col.devices.updateOne(
-        { userId: uid, deviceId },
-        {
-          $set: { lastSeenAt: now, platform },
-          $setOnInsert: { userId: uid, deviceId, firstSeenAt: now },
-        },
-        { upsert: true },
-      );
-    }
+  /** Presence bookkeeping only; the device graph is `DeviceRegistryService`. */
+  async touch(uid: string): Promise<void> {
+    await this.col.updateOne({ _id: uid }, { $set: { lastSeenAt: this.ctx.clock.now() } });
   }
 
-  async liftExpiredBan(uid: string): Promise<void> {
-    await this.col.updateOne(
+  /** A timed ban that ran out: the account is active again. Returns whether it was lifted. */
+  async liftExpiredBan(uid: string): Promise<boolean> {
+    const res = await this.col.updateOne(
       { _id: uid, status: 'banned', 'ban.until': { $lte: this.ctx.clock.now() } },
       { $set: { status: 'active', ban: null } },
     );
+    return res.modifiedCount > 0;
   }
 
-  async ban(uid: string, opts: { reason: string; until: Date | null; by: string }): Promise<void> {
+  /**
+   * Ban an account and cut it off everywhere (`enforceBan`). Overwrites an earlier ban.
+   * Device walks write their bans themselves (`DeviceBanService`) and call `enforceBan`.
+   */
+  async ban(
+    uid: string,
+    opts: { reason: string; until: Date | null; by: string; cascadeId?: string },
+  ): Promise<void> {
     const now = this.ctx.clock.now();
-    const res = await this.col.updateOne(
-      { _id: uid, status: { $ne: 'deleted' } },
+    const res = await this.col.updateOne({ _id: uid, status: { $ne: 'deleted' } }, [
       {
         $set: {
           status: 'banned',
-          ban: { reason: opts.reason, until: opts.until, by: opts.by, at: now },
           updatedAt: now,
+          ban: banValue({ ...opts, at: now }),
         },
       },
-    );
+    ]);
     if (!res.matchedCount) throw notFound('User');
-    await this.ctx.auth
-      .revokeSessions(uid)
-      .catch((err: unknown) => this.ctx.log.warn({ err, uid }, 'revoke failed'));
-    await this.ctx.services.live.endActiveRoomFor(uid, 'banned', opts.by);
+    await this.enforceBan(uid, { reason: opts.reason, until: opts.until, by: opts.by });
   }
 
-  async unban(uid: string): Promise<void> {
+  /**
+   * Cut a banned account off everywhere: sign-in sessions revoked, its own live ended, out of
+   * every room it watches or sits in, and its sockets told (`account:banned`) and closed.
+   * Never throws: each step logs its own failure.
+   */
+  async enforceBan(
+    uid: string,
+    ban: { reason: string; until: Date | null; by: string },
+  ): Promise<void> {
+    const warn = (step: string) => (err: unknown) =>
+      this.ctx.log.warn({ err, uid, step }, 'ban enforcement step failed');
+    await this.ctx.auth.revokeSessions(uid).catch(warn('revoke'));
+    await this.ctx.services.live.endActiveRoomFor(uid, 'banned', ban.by).catch(warn('end_live'));
+    await this.ctx.services.live.evictEverywhere(uid).catch(warn('evict'));
+    const details: BanDetails = {
+      reason: ban.reason,
+      until: ban.until?.toISOString() ?? null,
+      scope: 'account',
+    };
+    this.ctx.realtime.toUser(SOCKET.namespaces.app, uid, SOCKET.app.accountBanned, details);
+    this.ctx.realtime.disconnectRoom(SOCKET.namespaces.app, `user:${uid}`);
+  }
+
+  /**
+   * Lift an account ban. The device blocks that ban (or an automatic walk it set off) made
+   * are lifted with it; other accounts a walk reached stay banned (revert the walk for that).
+   */
+  async unban(uid: string, opts: { by: string; reason?: string }): Promise<void> {
     const res = await this.col.updateOne(
       { _id: uid, status: 'banned' },
       { $set: { status: 'active', ban: null, updatedAt: this.ctx.clock.now() } },
     );
     if (!res.matchedCount) throw notFound('Banned user');
+    await this.ctx.services.deviceBans.liftForUnbannedUser(uid, {
+      by: opts.by,
+      reason: opts.reason ?? 'Account unbanned',
+    });
   }
 
   /** Admin: give a user a specific (e.g. vanity) short id, or swap ids between two users. */
@@ -573,4 +601,29 @@ export class UsersService {
     const erased = await this.ctx.storage.deleteOwnerUploads(uid, USER_UPLOAD_FOLDERS, keep);
     this.ctx.log.info({ uid, erased, kept: keep.size }, 'account uploads erased');
   }
+}
+
+/**
+ * The `users.ban` value for a pipeline update: a whole new object (an embedded-document spec
+ * in `$set` would merge into the old ban and keep its `cascadeId`), with the agency read from
+ * the document and every input inside `$literal`, so a reason starting with `$` is never read
+ * as a field path.
+ */
+export function banValue(b: {
+  reason: string;
+  until: Date | null;
+  by: string;
+  at: Date;
+  cascadeId?: string;
+  source?: 'device_cascade';
+}) {
+  const ban: Record<string, unknown> = {
+    reason: b.reason,
+    until: b.until,
+    by: b.by,
+    at: b.at,
+    ...(b.cascadeId ? { cascadeId: b.cascadeId } : {}),
+    ...(b.source ? { source: b.source } : {}),
+  };
+  return { $mergeObjects: [{ $literal: ban }, { agencyId: { $ifNull: ['$agencyId', null] } }] };
 }

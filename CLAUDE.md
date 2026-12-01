@@ -27,7 +27,8 @@ cd app && flutter analyze && flutter test && dart format lib test
 - **Validation:** every body/query/param goes through zod (`parseBody/parseQuery/parseParams` in
   `lib/http.ts`). Express 5's `req.query` is read-only, so parse it and never assign to it.
 - **Errors:** throw `AppError` helpers from `lib/errors.ts`. Anything else becomes a generic 500.
-- **Auth:** `requireAuth` (Firebase ID token → user doc → ban and device-ban checks). Admin access
+- **Auth:** `requireAuth` (Firebase ID token → user doc → account ban and device-ban checks,
+  see "Device bans"). Admin access
   comes from the **token's** `adminRole` custom claim, never the Mongo mirror. Permissions live
   in `middleware/rbac.ts` (`PERMISSIONS`). Every admin write calls `audit(...)`.
 - **Admin passwords:** an admin changes their own in the dashboard (profile menu), where Firebase
@@ -371,15 +372,17 @@ cd app && flutter analyze && flutter test && dart format lib test
   same answer to the app (`MeModeration`); the app never re-derives it from a role name.
 - **Protected accounts** (`isProtected`: staff or platform moderators): hosts, room admins
   and platform moderators can't remove, mute or delete the messages of one, or ban one, and a
-  device cascade skips them. Only staff can (`target_protected`). Moderators and staff pass
+  device walk skips them. Only staff can (`target_protected`). Moderators and staff pass
   host room bans, blocks and the lock at `/join`.
 - **Moderation panel** (`routes/moderator.ts`, `/v1/moderator/*`; app `/moderation`):
   search (short id, uid, name prefix; cursor-paged), ban for 1/7/30 days or until lifted
-  with a 3–200 character reason (`assertClean`), unban, devices, a device-ban dry run and
-  cascade (never the actor's own `X-Device-Id`), the hosts' live bans with Lift, and ending
+  with a 3–200 character reason (`assertClean`), unban, devices, ban with devices and device
+  blocks (previewed first; see "Device bans"), the hosts' live bans with Lift, and ending
   any live (`endReason: 'moderator'`). Bans are keyed by `Idempotency-Key` and capped per
-  moderator per hour (`platformModerators.banRateLimitPerHour`, counted from audit rows).
-  Every write is audited with `adminRole: 'platform_moderator'`. Only staff unban devices.
+  moderator per hour (`platformModerators.banRateLimitPerHour`, counted from the
+  `moderator.user_ban` / `moderator.device_ban` rows, one per request however far it walks).
+  Every write is audited with `adminRole: 'platform_moderator'`. Only staff unblock devices,
+  revert or resume walks (dashboard).
 - In a room, anything a platform moderator or staff member does in a live they don't host
   (kick, ban, chat delete, seat actions, swap, YouTube, appointing admins) is audited
   (`auditOutsider`), even while they are one of its admins.
@@ -400,6 +403,72 @@ cd app && flutter analyze && flutter test && dart format lib test
     `moderator` packet without `user`, so no chat line) before the re-mint hides them.
   - Chat from a hidden moderator carries `mod: true` (set by the server); the app draws a
     MOD chip. Turning stealth off doesn't reveal someone already connected.
+
+## Device bans (`modules/devices`, ported from new_alo_live)
+
+- **Identity** (`lib/device-identity.ts`): the app sends `X-Device-Id` (install id, in the
+  iOS Keychain / Android secure storage, adopting the old SharedPreferences `bb.device_id`),
+  `X-Device-Platform-Id` (ANDROID_ID via the `bigboss/device` channel, iOS
+  identifierForVendor) and `X-Platform`; the socket handshake sends the same in `auth`. The
+  server hashes them: `deviceKey` (platform id, else install id) and `installKey` (install
+  id), `dk_<32 hex>`. Raw platform ids are never stored. Placeholders (`unknown`,
+  `9774d56d682e549c`, one repeated character) are no id. A ban matches either key.
+- **Graph:** `devices` = one row per account and device (`DeviceRegistryService.record`),
+  written by `/auth/session` on every call **before** any ban check (a banned account's new
+  phone is the link that matters), and by `requireAuth` at most once per account and device
+  every 6 h (Redis `SET NX`). Model/OS/app version come from `/auth/session`'s `device` body
+  (display only). Rows outlive deletion only for banned accounts.
+- **Blocks:** `device_bans`, one open row per device (partial unique on `open: true`),
+  history kept; active = `open && (until == null || until > now)`. `requireAuth` checks
+  every request (indexed query, no cache), `/auth/session` checks before `ensureProfile` (a
+  blocked phone can't make accounts), and so does the socket handshake. Refusals are 403
+  `device_banned` / `account_banned` with `details: BanDetails {reason, until, scope}`.
+- **Walks** (`DeviceBanService`, `device_cascades`): "ban with devices" bans the account,
+  then breadth-first: its phones, the accounts on them, their phones… within the
+  `deviceBans` config (`maxUsers`, `maxDevices`, `maxDepth` device hops, `fanout` newest
+  neighbours, `inlineBudgetMs`, `autoCascade`). Blocking one device walks the same way.
+  - The preview is the same walk with `apply: false` (writes nothing), so numbers match.
+  - Never the actor's own account or phone (either key). Platform moderators are banned
+    only by staff (`users.moderate`), staff accounts only by `admins.manage`; skipped
+    accounts aren't followed. A phone a protected account uses is skipped for non-staff
+    actors (`STAFF_DEVICE`), blocked with a warning for staff.
+  - Already-banned accounts and phones are left as they are (reason, length, cascadeId)
+    but walked through; the root account is always re-banned. Device blocks get the
+    account ban's `until`.
+  - Writes go in transactions with their audit rows (`device.walk_ban_user` /
+    `device.walk_ban_device`; the route audits the root once). Enforcement runs after.
+  - Keyed by `Idempotency-Key` (unique `{actorId, idempotencyKey}` on the walk, claimed
+    before anything is banned): a retry returns the stored summary with `replayed`.
+  - Past `inlineBudgetMs` the walk saves its frontier, answers `queued`, and
+    `devices.cascade_continue` finishes it under a lease (`leaseUntil`). A limit stops it as
+    `truncated` (staff resume with fresh limits); an error too, with a failure entry.
+  - **Revert** unbans accounts whose ban still carries the walk's `cascadeId` and lifts its
+    blocks; later or earlier bans are untouched.
+- **Automatic walks:** a banned account signing in on an unblocked phone queues
+  `devices.auto_cascade` (job id per phone). It walks from that phone as the system
+  (`source: 'auto'`, `originUserId`), or, when staff or a moderator uses the phone, records
+  a `flagged_for_review` walk and bans nothing.
+- **Enforcement** (`UsersService.enforceBan`): revoke Firebase sessions, end the own live,
+  `LiveService.evictEverywhere` (seats, room admin, presence, LiveKit), then
+  `account:banned` to `user:<uid>` and the sockets closed. A blocked phone's sockets (rooms
+  `device:<key>`) get `account:banned {scope: 'device'}` and are closed, whatever account.
+- **Unban:** `UsersService.unban` lifts the blocks with that `originUserId` (its own walk and
+  the automatic walks it set off); accounts a walk reached stay banned. Staff unblock one
+  device (`POST /admin/devices/:key/unban`, reason required). An agency owner can't lift a
+  ban on a host of their agency, matched on `agencyId` or the `ban.agencyId` stamped at ban
+  time (`assertMayLift`, 403 `unban_conflict`); super admins can.
+- **`devices.sweep`** (60 s) closes expired blocks (`device.ban_expired`), lifts expired
+  account bans, and re-queues walks whose lease ran out.
+- **App:** `ApiClient.onBanned` (any 403 ban code), the `account:banned` event and a refused
+  handshake set `banProvider`; the router sends it to `/banned` (device or account copy).
+  Login asks `POST /auth/device-status` first (fails open). Sign-out clears the ban state
+  after Firebase signs out. Moderation: `BanSheet` "Also block their devices" and the
+  devices screen's Block both preview (`confirmDeviceWalk`, a second tick from 5 accounts).
+- **Admin:** `BanModal` (with devices + preview), Device bans page (Devices tab with the
+  account drawer and history; Walks tab with Resume / Revert), user page devices table.
+- Migration `2026-12-01-device-keys` converts raw-id `devices` rows and legacy blocks;
+  `findActiveBan` still matches an unconverted legacy block (`_id` = raw id) meanwhile.
+  `ensureIndexes` drops the old `deviceId` indexes (`OBSOLETE_INDEXES`).
 
 ## YouTube music (`modules/youtube`)
 

@@ -2,7 +2,10 @@ import { SHORT_ID_PATTERN, type AdminRole } from '@bigboss/shared';
 import { Router } from 'express';
 import { z } from 'zod';
 import type { Ctx } from '../context.js';
-import { requireAuth, requireToken } from '../middleware/auth.js';
+import { accountBanned, requireAuth, requireToken } from '../middleware/auth.js';
+import { createRateLimiter } from '../middleware/http.js';
+import { requestDevice } from '../lib/device-identity.js';
+import { deviceDetailsInput } from '../modules/devices/device-registry.service.js';
 import {
   currentUser,
   cursorQuery,
@@ -23,8 +26,18 @@ import { reportInput } from '../modules/moderation/moderation.service.js';
 export function accountRoutes(ctx: Ctx): Router {
   const r = Router();
   const auth = requireAuth(ctx);
-  const { users, follows, levels, notifications, moderation, gifts, maintenance, config } =
-    ctx.services;
+  const {
+    users,
+    follows,
+    levels,
+    notifications,
+    moderation,
+    gifts,
+    maintenance,
+    config,
+    devices,
+    deviceBans,
+  } = ctx.services;
 
   /** `tokenRole` is the verified claim: in-app staff powers never come from the Mongo mirror. */
   const me = async (uid: string, tokenRole: AdminRole | null) => {
@@ -38,18 +51,56 @@ export function accountRoutes(ctx: Ctx): Router {
     );
   };
 
-  /** Call after every Firebase sign-in and app launch. Creates the profile on first call. */
+  /**
+   * Call after every Firebase sign-in and app launch. Creates the profile on first call.
+   *
+   * Bans are checked here, before anything is created, so a blocked phone can't make new
+   * accounts and a banned account lands on the Banned screen. The phone is linked to an
+   * existing account first, even when the sign-in is then refused: a banned account's new
+   * phone is exactly the link device walks need.
+   */
   r.post('/auth/session', requireToken(ctx), async (req, res) => {
-    if (!req.token) throw unauthorized();
+    const token = req.token;
+    if (!token) throw unauthorized();
     // The admin dashboard bootstraps here too. Staff still see the maintenance screen in the
     // app unless they are on the list (`maintenanceAccess`).
-    if (!req.token.adminRole) await maintenance.assertOpen(req.token.uid);
-    const input = parseBody(req, profileInput.partial().default({}));
-    const { user, created } = await users.ensureProfile(req.token, input);
-    res
-      .status(created ? 201 : 200)
-      .json({ user: await me(user._id, req.token.adminRole), created });
+    if (!token.adminRole) await maintenance.assertOpen(token.uid);
+    const { device: details, ...input } = parseBody(
+      req,
+      profileInput.partial().extend({ device: deviceDetailsInput.optional() }).default({}),
+    );
+    const device = requestDevice(req);
+    const existing = await ctx.col.users.findOne(
+      { _id: token.uid },
+      { projection: { status: 1, ban: 1 } },
+    );
+    if (existing && existing.status !== 'deleted')
+      await devices.record(token.uid, device, 'session', details);
+    await deviceBans.assertDeviceAllowed(device);
+    if (existing?.status === 'banned') {
+      const until = existing.ban?.until;
+      if (!until || until > ctx.clock.now()) {
+        await deviceBans.onBannedSignIn(token.uid, device);
+        throw accountBanned(existing);
+      }
+      await users.liftExpiredBan(token.uid);
+    }
+    const { user, created } = await users.ensureProfile(token, input);
+    if (created) await devices.record(user._id, device, 'session', details);
+    res.status(created ? 201 : 200).json({ user: await me(user._id, token.adminRole), created });
   });
+
+  /**
+   * Whether this phone is blocked, asked before sign-in so a blocked phone goes straight to
+   * the Banned screen. Anonymous; never echoes the device's keys.
+   */
+  r.post(
+    '/auth/device-status',
+    createRateLimiter(ctx.redis, { windowMs: 5 * 60_000, limit: 30, prefix: 'device-status' }),
+    async (req, res) => {
+      res.json(await deviceBans.status(req));
+    },
+  );
 
   r.get('/me', auth, async (req, res) => {
     const auth = currentUser(req);

@@ -50,6 +50,7 @@ export interface Collections {
   accountDeletionRequests: Collection<S.AccountDeletionRequestDoc>;
   devices: Collection<S.DeviceDoc>;
   deviceBans: Collection<S.DeviceBanDoc>;
+  deviceCascades: Collection<S.DeviceCascadeDoc>;
   pkBattles: Collection<S.PkBattleDoc>;
   pkContributions: Collection<S.PkContributionDoc>;
   gameCatalog: Collection<S.GameCatalogDoc>;
@@ -109,6 +110,7 @@ const NAMES: Record<keyof Collections, string> = {
   accountDeletionRequests: 'account_deletion_requests',
   devices: 'devices',
   deviceBans: 'device_bans',
+  deviceCascades: 'device_cascades',
   pkBattles: 'pk_battles',
   pkContributions: 'pk_contributions',
   gameCatalog: 'game_catalog',

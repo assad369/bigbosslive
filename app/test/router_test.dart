@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bigboss_live/core/ban/ban_state.dart';
 import 'package:bigboss_live/core/network/api_exception.dart';
 import 'package:bigboss_live/core/providers.dart';
 import 'package:bigboss_live/core/router/app_router.dart';
@@ -45,12 +46,14 @@ String? _redirect(
   required AsyncValue<MeUser?> session,
   int build = 10,
   bool isIOS = false,
+  BanInfo? ban,
 }) => redirectFor(
   location: location,
   config: config ?? AsyncData(_config),
   session: session,
   build: build,
   isIOS: isIOS,
+  ban: ban,
 );
 
 final _unconsented = MeUser.fromJson({
@@ -130,6 +133,40 @@ void main() {
           '/banned',
         );
       }
+    });
+
+    test('a ban from any request, the socket or the device check wins', () {
+      const ban = BanInfo(isDevice: true, reason: 'Fraud');
+      // Signed in and anywhere in the app (a live room included).
+      expect(
+        _redirect('/live/r1', session: AsyncData(_me), ban: ban),
+        '/banned',
+      );
+      // Signed out: a blocked phone never reaches sign-in.
+      expect(
+        _redirect('/login', session: const AsyncData(null), ban: ban),
+        '/banned',
+      );
+    });
+
+    test('ban details read from errors and socket payloads', () {
+      final device = BanInfo.fromException(
+        const ApiException(403, 'device_banned', 'x', {
+          'reason': 'Fraud',
+          'until': '2026-12-08T00:00:00.000Z',
+          'scope': 'device',
+        }),
+      );
+      expect(device.isDevice, isTrue);
+      expect(device.reason, 'Fraud');
+      expect(device.until, DateTime.utc(2026, 12, 8));
+      // Older servers sent no scope: the code says it.
+      expect(
+        BanInfo.fromException(const ApiException(403, 'device_banned', 'x'))
+            .isDevice,
+        isTrue,
+      );
+      expect(BanInfo.fromDetails({'scope': 'account'}).isDevice, isFalse);
     });
 
     test('a network or server failure offers a retry, not a new sign-in', () {

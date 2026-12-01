@@ -17,6 +17,9 @@ export const INDEXES: { [K in keyof Collections]?: IndexDescription[] } = {
     { key: { shortId: 1 }, unique: true },
     { key: { displayNameLower: 1 } },
     { key: { status: 1, createdAt: -1 } },
+    // `devices.sweep`: timed bans that ran out; a device walk's revert.
+    { key: { 'ban.until': 1 }, partialFilterExpression: { status: 'banned' } },
+    { key: { 'ban.cascadeId': 1 }, partialFilterExpression: { status: 'banned' } },
     { key: { email: 1 }, sparse: true },
     { key: { phone: 1 }, sparse: true },
     { key: { isAgent: 1 }, partialFilterExpression: { isAgent: true } },
@@ -248,7 +251,47 @@ export const INDEXES: { [K in keyof Collections]?: IndexDescription[] } = {
     },
   ],
   accountDeletionRequests: [{ key: { status: 1, createdAt: -1, _id: -1 } }],
-  devices: [{ key: { userId: 1, deviceId: 1 }, unique: true }, { key: { deviceId: 1 } }],
+  // The account↔device graph (`modules/devices`). Partial on string keys: rows from before the
+  // `2026-12-01-device-keys` migration have none and must not collide.
+  devices: [
+    {
+      key: { deviceKey: 1, userId: 1 },
+      unique: true,
+      partialFilterExpression: { deviceKey: { $type: 'string' } },
+      name: 'device_user',
+    },
+    { key: { userId: 1, lastSeenAt: -1 } },
+    { key: { deviceKey: 1, lastSeenAt: -1 } },
+    { key: { installKey: 1 }, partialFilterExpression: { installKey: { $type: 'string' } } },
+    { key: { lastSeenAt: -1 } },
+  ],
+  // One open block per device; closed rows are the history.
+  deviceBans: [
+    {
+      key: { deviceKey: 1 },
+      unique: true,
+      partialFilterExpression: { open: true },
+      name: 'one_open_ban_per_device',
+    },
+    { key: { installKey: 1, open: 1 } },
+    { key: { cascadeId: 1 } },
+    { key: { originUserId: 1, open: 1 } },
+    { key: { open: 1, until: 1 } },
+    { key: { deviceKey: 1, at: -1 } },
+    { key: { open: 1, at: -1, _id: -1 } },
+  ],
+  deviceCascades: [
+    {
+      key: { actorId: 1, idempotencyKey: 1 },
+      unique: true,
+      partialFilterExpression: { idempotencyKey: { $type: 'string' } },
+      name: 'one_walk_per_key',
+    },
+    { key: { startedAt: -1, _id: -1 } },
+    { key: { status: 1, startedAt: -1, _id: -1 } },
+    { key: { status: 1, leaseUntil: 1 } },
+    { key: { rootId: 1, startedAt: -1 } },
+  ],
   pkBattles: [
     {
       key: { participantUids: 1 },
@@ -315,7 +358,26 @@ export const INDEXES: { [K in keyof Collections]?: IndexDescription[] } = {
   ],
 };
 
+/**
+ * Indexes a release replaced. Dropped at boot before the new ones are built, because a stale
+ * unique index can refuse the new documents (the raw `deviceId` index refused a user's second
+ * keyed device, whose `deviceId` is missing).
+ */
+export const OBSOLETE_INDEXES: { [K in keyof Collections]?: string[] } = {
+  devices: ['userId_1_deviceId_1', 'deviceId_1'],
+};
+
 export async function ensureIndexes(database: Database): Promise<void> {
+  for (const [name, indexes] of Object.entries(OBSOLETE_INDEXES)) {
+    const col = database.col[name as keyof Collections];
+    for (const index of indexes ?? []) {
+      await col.dropIndex(index).catch((err: unknown) => {
+        // Already gone, or the collection doesn't exist yet.
+        const code = (err as { code?: number; codeName?: string }).codeName;
+        if (code !== 'IndexNotFound' && code !== 'NamespaceNotFound') throw err;
+      });
+    }
+  }
   for (const [name, specs] of Object.entries(INDEXES)) {
     if (!specs?.length) continue;
     await database.col[name as keyof Collections].createIndexes(specs);

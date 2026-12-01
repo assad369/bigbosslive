@@ -443,36 +443,89 @@ class ModeratedUser {
   }
 }
 
-/// A device an account signed in from.
+/// A device block: why, until when, and what made it.
+class DeviceBanInfo {
+  const DeviceBanInfo({
+    required this.reason,
+    this.until,
+    this.source = 'manual',
+  });
+  final String reason;
+
+  /// Null = until lifted.
+  final DateTime? until;
+
+  /// `manual`, `cascade` (ban with devices), `auto` or `legacy`.
+  final String source;
+
+  factory DeviceBanInfo.fromJson(Json j) => DeviceBanInfo(
+    reason: j.str('reason'),
+    until: j.date('until'),
+    source: j.str('source', 'manual'),
+  );
+}
+
+/// A device an account signed in from. Known by an opaque key, never the phone's own id.
 class ModeratedDevice {
   const ModeratedDevice({
-    required this.deviceId,
+    required this.deviceKey,
+    this.name = '',
     this.platform,
+    this.model,
+    this.osVersion,
+    this.isPhysicalDevice,
     this.lastSeenAt,
     this.accountCount = 1,
-    this.banned = false,
+    this.ban,
     this.isYours = false,
   });
-  final String deviceId;
+  final String deviceKey;
+  final String name;
   final String? platform;
+  final String? model;
+  final String? osVersion;
+
+  /// False on an emulator; null when the app didn't say.
+  final bool? isPhysicalDevice;
   final DateTime? lastSeenAt;
   final int accountCount;
-  final bool banned;
+  final DeviceBanInfo? ban;
 
-  /// The moderator's own handset: it can't be banned from here.
+  /// The moderator's own handset: it can't be blocked from here.
   final bool isYours;
 
+  bool get blocked => ban != null;
+
+  /// What to call it: the reported model, else the platform.
+  String get label {
+    if (name.trim().isNotEmpty) return name;
+    return switch (platform) {
+      'android' => 'Android phone',
+      'ios' => 'iPhone',
+      _ => 'Unknown device',
+    };
+  }
+
   factory ModeratedDevice.fromJson(Json j) => ModeratedDevice(
-    deviceId: j.str('deviceId'),
+    deviceKey: j.str('deviceKey'),
+    name: j.str('name'),
     platform: j.strOrNull('platform'),
+    model: j.strOrNull('model'),
+    osVersion: j.strOrNull('osVersion'),
+    isPhysicalDevice: j['isPhysicalDevice'] is bool
+        ? j['isPhysicalDevice'] as bool
+        : null,
     lastSeenAt: j.date('lastSeenAt'),
     accountCount: j.integer('accountCount', 1),
-    banned: j.flag('banned'),
+    ban: switch (j.objOrNull('ban')) {
+      final b? => DeviceBanInfo.fromJson(b),
+      null => null,
+    },
     isYours: j.flag('isYours'),
   );
 }
 
-/// An account a device ban would leave alone, and why.
+/// An account a device walk left alone, and why.
 class SkippedAccount {
   const SkippedAccount({required this.uid, required this.reason, this.user});
   final String uid;
@@ -481,7 +534,7 @@ class SkippedAccount {
 
   factory SkippedAccount.fromJson(Json j) => SkippedAccount(
     uid: j.str('uid'),
-    reason: j.str('reason'),
+    reason: j.str('reason', 'Skipped.'),
     user: switch (j.objOrNull('user')) {
       final u? => UserBrief.fromJson(u),
       null => null,
@@ -489,43 +542,72 @@ class SkippedAccount {
   );
 }
 
-/// What banning every device of an account would do. Nothing is written until confirmed.
-class DeviceBanPreview {
-  const DeviceBanPreview({
-    required this.devices,
-    required this.accounts,
-    this.alreadyBanned = 0,
-    this.skipped = const [],
-  });
-  final int devices;
-
-  /// Accounts that would be banned, the target included.
-  final int accounts;
-  final int alreadyBanned;
-  final List<SkippedAccount> skipped;
-
-  factory DeviceBanPreview.fromJson(Json j) => DeviceBanPreview(
-    devices: j.integer('devices'),
-    accounts: j.integer('accounts'),
-    alreadyBanned: j.integer('alreadyBanned'),
-    skipped: j.list('skipped', SkippedAccount.fromJson),
-  );
-}
-
-class DeviceBanResult {
-  const DeviceBanResult({
-    this.devicesBanned = 0,
+/// What a device walk did ("ban with devices", or blocking one device), or, as a preview,
+/// would do. The preview runs the same walk without writing, so its numbers match the run.
+class DeviceBanSummary {
+  const DeviceBanSummary({
+    this.cascadeId,
+    this.status = 'completed',
     this.accountsBanned = 0,
-    this.skipped = const [],
+    this.devicesBanned = 0,
+    this.alreadyBannedAccounts = 0,
+    this.alreadyBannedDevices = 0,
+    this.accountsSkipped = const [],
+    this.devicesSkipped = 0,
+    this.warnings = const [],
+    this.truncated = false,
+    this.queued = false,
+    this.replayed = false,
   });
-  final int devicesBanned;
-  final int accountsBanned;
-  final List<SkippedAccount> skipped;
 
-  factory DeviceBanResult.fromJson(Json j) => DeviceBanResult(
-    devicesBanned: j.integer('devicesBanned'),
+  /// Null for a preview.
+  final String? cascadeId;
+  final String status;
+  final int accountsBanned;
+  final int devicesBanned;
+  final int alreadyBannedAccounts;
+  final int alreadyBannedDevices;
+  final List<SkippedAccount> accountsSkipped;
+  final int devicesSkipped;
+  final List<String> warnings;
+
+  /// Stopped at a limit: staff can resume it from the dashboard.
+  final bool truncated;
+
+  /// Still going in the background.
+  final bool queued;
+
+  /// The same request was already done: this is its result.
+  final bool replayed;
+
+  int get alreadyBanned => alreadyBannedAccounts + alreadyBannedDevices;
+
+  /// One line for a snackbar.
+  String get summary {
+    final accounts = '$accountsBanned account${accountsBanned == 1 ? '' : 's'}';
+    final devices = '$devicesBanned device${devicesBanned == 1 ? '' : 's'}';
+    final base = '$accounts banned, $devices blocked';
+    if (queued) return '$base so far. Continuing in the background.';
+    if (truncated) return '$base. Stopped at a limit: staff can resume it.';
+    return '$base.';
+  }
+
+  factory DeviceBanSummary.fromJson(Json j) => DeviceBanSummary(
+    cascadeId: j.strOrNull('cascadeId'),
+    status: j.str('status', 'completed'),
     accountsBanned: j.integer('accountsBanned'),
-    skipped: j.list('skipped', SkippedAccount.fromJson),
+    devicesBanned: j.integer('devicesBanned'),
+    alreadyBannedAccounts: j.integer('alreadyBannedAccounts'),
+    alreadyBannedDevices: j.integer('alreadyBannedDevices'),
+    accountsSkipped: j.list('accountsSkipped', SkippedAccount.fromJson),
+    devicesSkipped: switch (j['devicesSkipped']) {
+      final List<dynamic> l => l.length,
+      _ => 0,
+    },
+    warnings: j.strings('warnings'),
+    truncated: j.flag('truncated'),
+    queued: j.flag('queued'),
+    replayed: j.flag('replayed'),
   );
 }
 

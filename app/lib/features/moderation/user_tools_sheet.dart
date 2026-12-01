@@ -9,6 +9,7 @@ import '../../core/utils/format.dart';
 import '../../core/widgets/widgets.dart';
 import '../../models/models.dart';
 import 'ban_sheet.dart';
+import 'device_walk_dialogs.dart';
 
 /// What a platform moderator can look into for one account: its profile, the devices it
 /// signed in from (with device bans), and the hosts who banned it from their lives.
@@ -73,8 +74,10 @@ final _roomBansProvider = FutureProvider.autoDispose
       (ref, uid) => ref.read(moderationRepo).roomBans(uid),
     );
 
-/// The devices one account signed in from. A device ban also bans every account on it;
-/// the moderator's own handset is never offered.
+/// The devices one account signed in from. Blocking one walks from it: every account on it
+/// is banned, then their other phones, within the server's limits, previewed first. The
+/// moderator's own phone, and phones staff or moderators use, are never offered. Only staff
+/// unblock a device.
 class UserDevicesScreen extends ConsumerStatefulWidget {
   const UserDevicesScreen({super.key, required this.uid, this.user});
   final String uid;
@@ -85,66 +88,95 @@ class UserDevicesScreen extends ConsumerStatefulWidget {
 }
 
 class _UserDevicesScreenState extends ConsumerState<UserDevicesScreen> {
-  /// One key per device the moderator means to ban, kept across retries of that ban.
+  /// One key per device the moderator means to block, kept across retries of that block.
   final _keys = <String, String>{};
   final _busy = <String>{};
 
-  Future<void> _ban(ModeratedDevice d) async {
-    final reason = await _askReason(d);
-    if (reason == null || !mounted) return;
-    final key = _keys.putIfAbsent(d.deviceId, ApiClient.newIdempotencyKey);
-    setState(() => _busy.add(d.deviceId));
+  Future<void> _block(ModeratedDevice d) async {
+    final ask = await _askReason(d);
+    if (ask == null || !mounted) return;
+    final repo = ref.read(moderationRepo);
+    setState(() => _busy.add(d.deviceKey));
     try {
-      final res = await ref
-          .read(moderationRepo)
-          .banDevice(d.deviceId, reason: reason, idempotencyKey: key);
-      _keys.remove(d.deviceId);
-      if (!mounted) return;
-      showMessage(
-        context,
-        'Device banned · ${res.accountsBanned} account(s) banned'
-        '${res.skipped.isEmpty ? '' : ' · ${res.skipped.length} skipped'}',
+      final preview = await repo.blockDevicePreview(
+        d.deviceKey,
+        days: ask.days,
       );
+      if (!mounted) return;
+      final go = await confirmDeviceWalk(
+        context,
+        title: 'Block ${d.label}?',
+        preview: preview,
+        confirmLabel: 'Block and ban',
+      );
+      if (!go || !mounted) return;
+      final key = _keys.putIfAbsent(d.deviceKey, ApiClient.newIdempotencyKey);
+      final res = await repo.banDevice(
+        d.deviceKey,
+        reason: ask.reason,
+        days: ask.days,
+        idempotencyKey: key,
+      );
+      _keys.remove(d.deviceKey);
+      if (!mounted) return;
+      await showDeviceWalkOutcome(context, res);
       ref.invalidate(_devicesProvider(widget.uid));
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      if (mounted) setState(() => _busy.remove(d.deviceId));
+      if (mounted) setState(() => _busy.remove(d.deviceKey));
     }
   }
 
-  Future<String?> _askReason(ModeratedDevice d) {
+  Future<({String reason, int? days})?> _askReason(ModeratedDevice d) {
     final text = TextEditingController();
-    return showDialog<String>(
+    int? days;
+    return showDialog<({String reason, int? days})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Ban this device?'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'All ${d.accountCount} account(s) that signed in on it will be banned too. '
-                'Only staff can unban a device.',
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: text,
-                autofocus: true,
-                maxLength: 200,
-                decoration: const InputDecoration(labelText: 'Reason'),
-                onChanged: (_) => setLocal(() {}),
-              ),
-            ],
+          title: Text('Block ${d.label}?'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Every account on it (${d.accountCount}) is banned too, and their other '
+                  'phones are blocked. You see who before anything happens. '
+                  'Only staff can unblock a device.',
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: text,
+                  autofocus: true,
+                  maxLength: 200,
+                  decoration: const InputDecoration(labelText: 'Reason'),
+                  onChanged: (_) => setLocal(() {}),
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final (value, label) in banDurations)
+                      ChoiceChip(
+                        label: Text(label),
+                        selected: days == value,
+                        onSelected: (_) => setLocal(() => days = value),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(onPressed: () => ctx.pop(), child: const Text('Cancel')),
             FilledButton(
               style: FilledButton.styleFrom(backgroundColor: BBColors.danger),
               onPressed: validBanReason(text.text)
-                  ? () => ctx.pop(text.text.trim())
+                  ? () => ctx.pop((reason: text.text.trim(), days: days))
                   : null,
-              child: const Text('Ban device'),
+              child: const Text('Continue'),
             ),
           ],
         ),
@@ -176,6 +208,7 @@ class _UserDevicesScreenState extends ConsumerState<UserDevicesScreen> {
                 separatorBuilder: (_, _) => const Divider(height: 1),
                 itemBuilder: (_, i) {
                   final d = items[i];
+                  final ban = d.ban;
                   return ListTile(
                     leading: Icon(
                       d.platform == 'ios'
@@ -183,21 +216,26 @@ class _UserDevicesScreenState extends ConsumerState<UserDevicesScreen> {
                           : Icons.phone_android_rounded,
                     ),
                     title: Text(
-                      d.deviceId,
+                      d.label,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: Text(
                       [
-                        d.platform ?? 'Unknown',
+                        if (d.osVersion != null) d.osVersion!,
+                        if (d.isPhysicalDevice == false) 'Emulator',
                         '${d.accountCount} account(s)',
                         if (d.lastSeenAt != null) Fmt.ago(d.lastSeenAt),
                         if (d.isYours) 'Your device',
+                        if (ban != null)
+                          ban.until == null
+                              ? 'Blocked: ${ban.reason}'
+                              : 'Blocked until ${Fmt.date(ban.until!)}: ${ban.reason}',
                       ].join(' · '),
                     ),
-                    trailing: d.banned
+                    trailing: d.blocked
                         ? const Text(
-                            'Banned',
+                            'Blocked',
                             style: TextStyle(
                               color: BBColors.danger,
                               fontWeight: FontWeight.w700,
@@ -205,14 +243,14 @@ class _UserDevicesScreenState extends ConsumerState<UserDevicesScreen> {
                           )
                         : d.isYours
                         ? null
-                        : _busy.contains(d.deviceId)
+                        : _busy.contains(d.deviceKey)
                         ? const SizedBox.square(
                             dimension: 22,
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : OutlinedButton(
-                            onPressed: () => _ban(d),
-                            child: const Text('Ban'),
+                            onPressed: () => _block(d),
+                            child: const Text('Block'),
                           ),
                   );
                 },

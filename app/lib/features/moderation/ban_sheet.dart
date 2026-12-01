@@ -7,6 +7,7 @@ import '../../core/providers.dart';
 import '../../core/theme/bb_colors.dart';
 import '../../core/widgets/widgets.dart';
 import '../../models/models.dart';
+import 'device_walk_dialogs.dart';
 
 /// How long a ban lasts. Mirrors `MODERATOR_BAN_DAYS` on the server; null = until lifted.
 const banDurations = <(int?, String)>[
@@ -22,8 +23,9 @@ bool validBanReason(String reason) {
   return r.length >= 3 && r.length <= 200;
 }
 
-/// Bans one account: a required reason, a length, and optionally every device it signed in
-/// from. Pops the updated [ModeratedUser] on success, null when dismissed.
+/// Bans one account: a required reason, a length, and optionally its devices (a walk over
+/// every phone it used and the accounts on them, previewed first). Pops the updated
+/// [ModeratedUser] on success, null when dismissed.
 ///
 /// One idempotency key per sheet: a retry after a timeout reuses it, so the account (and its
 /// devices) is never banned twice, and a fresh sheet is a fresh intent.
@@ -46,8 +48,8 @@ class _BanSheetState extends ConsumerState<BanSheet> {
   final _reason = TextEditingController();
   int? _days = 7;
 
-  /// Off by default: a device ban reaches every account on those devices and isn't undone
-  /// by lifting this ban, so it must be a deliberate choice each time.
+  /// Off by default: a device walk reaches every account on those devices (and theirs), so
+  /// it must be a deliberate choice each time.
   bool _banDevices = false;
   bool _busy = false;
   late final String _key = ApiClient.newIdempotencyKey();
@@ -64,9 +66,18 @@ class _BanSheetState extends ConsumerState<BanSheet> {
     setState(() => _busy = true);
     try {
       if (_banDevices) {
-        final preview = await repo.deviceBanPreview(widget.user.id);
+        final preview = await repo.deviceBanPreview(
+          widget.user.id,
+          days: _days,
+        );
         if (!mounted) return;
-        if (!await _confirmCascade(preview)) return;
+        final go = await confirmDeviceWalk(
+          context,
+          title: 'Ban ${widget.user.displayName} and their devices?',
+          preview: preview,
+          confirmLabel: 'Ban and block',
+        );
+        if (!go || !mounted) return;
       }
       final res = await repo.ban(
         widget.user.id,
@@ -77,84 +88,17 @@ class _BanSheetState extends ConsumerState<BanSheet> {
       );
       if (!mounted) return;
       final d = res.devices;
-      showMessage(
-        context,
-        d == null
-            ? '${widget.user.displayName} is banned'
-            : 'Banned ${d.accountsBanned + 1} account(s) and ${d.devicesBanned} device(s)'
-                  '${d.skipped.isEmpty ? '' : ' · ${d.skipped.length} skipped'}',
-      );
-      context.pop(res.user);
+      if (d == null) {
+        showMessage(context, '${widget.user.displayName} is banned');
+      } else {
+        await showDeviceWalkOutcome(context, d);
+      }
+      if (mounted) context.pop(res.user);
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
-  }
-
-  /// Shows what a device ban would do; a big one needs a second, explicit confirmation.
-  Future<bool> _confirmCascade(DeviceBanPreview p) async {
-    final big = p.accounts > 5;
-    var sure = !big;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('Ban devices too?'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  '${p.devices} device(s) and ${p.accounts} account(s) will be banned'
-                  '${p.alreadyBanned > 0 ? ' (${p.alreadyBanned} already banned)' : ''}. '
-                  'Lifting this ban later won’t unban the devices or the other accounts.',
-                ),
-                if (p.skipped.isNotEmpty) ...[
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Not banned:',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                  for (final s in p.skipped.take(5))
-                    Text(
-                      '• ${s.user?.displayName ?? s.uid}: ${s.reason}',
-                      style: const TextStyle(color: BBColors.inkMuted),
-                    ),
-                  if (p.skipped.length > 5)
-                    Text(
-                      '…and ${p.skipped.length - 5} more',
-                      style: const TextStyle(color: BBColors.inkMuted),
-                    ),
-                ],
-                if (big) ...[
-                  const SizedBox(height: 8),
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: sure,
-                    onChanged: (v) => setLocal(() => sure = v ?? false),
-                    title: Text('Yes, ban ${p.accounts} accounts'),
-                  ),
-                ],
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => ctx.pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: BBColors.danger),
-              onPressed: sure ? () => ctx.pop(true) : null,
-              child: const Text('Ban all'),
-            ),
-          ],
-        ),
-      ),
-    );
-    return ok ?? false;
   }
 
   @override
@@ -219,10 +163,10 @@ class _BanSheetState extends ConsumerState<BanSheet> {
                 onChanged: _busy
                     ? null
                     : (v) => setState(() => _banDevices = v),
-                title: const Text('Also ban their devices'),
+                title: const Text('Also block their devices'),
                 subtitle: const Text(
-                  'Every account that signed in on those devices is banned too. '
-                  'You’ll see who before anything happens.',
+                  'Every phone this account used, and the other accounts on them. '
+                  'You see who first. Unbanning this account later unblocks those phones.',
                 ),
               ),
               const SizedBox(height: 12),

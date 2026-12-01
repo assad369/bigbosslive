@@ -16,9 +16,17 @@ info:
     `device_banned` (403), `forbidden` (403), `not_found` (404), `validation_failed` (422),
     `contact_info_blocked` (422), `insufficient_balance` (402), `rate_limited` (429).
 
-    **Realtime:** Socket.IO at `/socket.io` with `auth: { token }`. Namespace `/`: `chat:message`,
-    `chat:read`, `chat:typing`, `notification:new`, `wallet:updated`, `rooms:upserted`,
-    `rooms:ended` (after emitting `rooms:subscribe`).
+    **Device:** the app sends `X-Device-Id` (its install id), `X-Device-Platform-Id` (ANDROID_ID
+    or the iOS identifierForVendor) and `X-Platform` on every request. The server keeps only
+    hashed keys (`dk_…`). A blocked phone is refused on every request (`device_banned`), and
+    no account can be created on it. `account_banned` / `device_banned` carry
+    `details: { reason, until, scope: 'account' | 'device' }`.
+
+    **Realtime:** Socket.IO at `/socket.io` with `auth: { token, deviceId, platformId, platform }`.
+    A banned account or blocked phone is refused (`account_banned` / `device_banned`). Namespace
+    `/`: `chat:message`, `chat:read`, `chat:typing`, `notification:new`, `wallet:updated`,
+    `rooms:upserted`, `rooms:ended` (after emitting `rooms:subscribe`), `account:banned`
+    (`{ reason, until, scope }`, then the socket is closed).
     In-room events arrive on the LiveKit data channel as `{ topic, payload, ts }` with `bb.*` topics.
 servers:
   - url: https://bigbossapi.asadsoft.cloud
@@ -53,6 +61,28 @@ components:
       in: header
       required: false
       schema: { type: string }
+    DevicePlatformId:
+      name: X-Device-Platform-Id
+      in: header
+      required: false
+      description: ANDROID_ID on Android, identifierForVendor on iOS. Only its hash is stored.
+      schema: { type: string }
+    DeviceKey:
+      name: deviceKey
+      in: path
+      required: true
+      schema: { type: string, pattern: '^dk_[a-f0-9]{32}$' }
+    CascadeId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, pattern: '^csc_[0-9a-f-]{36}$' }
+    OptionalIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: A retry with the same key returns the first result.
+      schema: { type: string, minLength: 8, maxLength: 128 }
     Id:
       name: id
       in: path
@@ -350,6 +380,42 @@ paths:
           }
         '201': { description: Created }
         '409': { $ref: '#/components/responses/Error' }
+  /v1/auth/device-status:
+    post:
+      {
+        tags: [Account],
+        summary: 'Whether this phone is blocked, asked before sign-in (anonymous, 30 per 5 min per IP)',
+        security: [],
+        parameters:
+          [
+            { $ref: '#/components/parameters/DeviceId' },
+            { $ref: '#/components/parameters/DevicePlatformId' },
+          ],
+        responses:
+          {
+            '200':
+              {
+                description: '`identified: false` without usable device ids. Never echoes keys.',
+                content:
+                  {
+                    application/json:
+                      {
+                        schema:
+                          {
+                            type: object,
+                            properties:
+                              {
+                                blocked: { type: boolean },
+                                identified: { type: boolean },
+                                reason: { type: [string, 'null'] },
+                                until: { type: [string, 'null'], format: date-time },
+                              },
+                          },
+                      },
+                  },
+              },
+          },
+      }
   /v1/me:
     get:
       tags: [Account]
@@ -1865,17 +1931,175 @@ paths:
     post:
       {
         tags: [Admin],
-        summary: Ban (users.moderate),
+        summary: 'Ban (users.moderate); `banDevices` walks every phone it used and the accounts on them (devices.ban too). Body `{ reason, days | null, banDevices }`. Staff targets need admins.manage.',
+        parameters:
+          [
+            { $ref: '#/components/parameters/Uid' },
+            { $ref: '#/components/parameters/OptionalIdempotencyKey' },
+          ],
+        responses:
+          {
+            '200': { description: '`{ until, devices: DeviceBanSummary | null, replayed }`' },
+            '403': { $ref: '#/components/responses/Error' },
+          },
+      }
+  /v1/admin/users/{uid}/device-ban-preview:
+    get:
+      {
+        tags: [Admin],
+        summary: 'What ban-with-devices would do (the same walk, writing nothing). Query `days`.',
         parameters: [{ $ref: '#/components/parameters/Uid' }],
-        responses: { '204': { $ref: '#/components/responses/NoContent' } },
+        responses: { '200': { description: 'DeviceBanSummary' } },
       }
   /v1/admin/users/{uid}/unban:
     post:
       {
         tags: [Admin],
-        summary: Unban,
+        summary: "Unban; lifts the device blocks this ban made. An agency owner can't lift their own host (403 `unban_conflict`).",
         parameters: [{ $ref: '#/components/parameters/Uid' }],
         responses: { '204': { $ref: '#/components/responses/NoContent' } },
+      }
+  /v1/admin/users/{uid}/devices:
+    get:
+      {
+        tags: [Admin],
+        summary: "An account's devices with block state and account counts (users.read)",
+        parameters: [{ $ref: '#/components/parameters/Uid' }],
+        responses: { '200': { description: '`{ items: AdminDevice[] }`' } },
+      }
+  /v1/admin/devices:
+    get:
+      {
+        tags: [Admin],
+        summary: 'Devices (devices.ban). Query `q` (dk_ key, short id or uid), `status=blocked|all`, `page`, `pageSize`.',
+        responses: { '200': { description: 'Paged AdminDevice' } },
+      }
+  /v1/admin/devices/{deviceKey}:
+    get:
+      {
+        tags: [Admin],
+        summary: 'One device, its block, its last blocks and the accounts on it',
+        parameters: [{ $ref: '#/components/parameters/DeviceKey' }],
+        responses: { '200': { description: OK }, '404': { $ref: '#/components/responses/Error' } },
+      }
+  /v1/admin/devices/{deviceKey}/ban-preview:
+    get:
+      {
+        tags: [Admin],
+        summary: 'What blocking this device would do. Query `days`.',
+        parameters: [{ $ref: '#/components/parameters/DeviceKey' }],
+        responses: { '200': { description: 'DeviceBanSummary' } },
+      }
+  /v1/admin/devices/{deviceKey}/ban:
+    post:
+      {
+        tags: [Admin],
+        summary: 'Block a device and walk from it. Body `{ reason, days | null }`. 30 per hour.',
+        parameters:
+          [
+            { $ref: '#/components/parameters/DeviceKey' },
+            { $ref: '#/components/parameters/OptionalIdempotencyKey' },
+          ],
+        responses:
+          {
+            '200': { description: 'DeviceBanSummary' },
+            '400': { $ref: '#/components/responses/Error' },
+          },
+      }
+  /v1/admin/devices/{deviceKey}/unban:
+    post:
+      {
+        tags: [Admin],
+        summary: 'Lift one device block (body `{ reason }`); the accounts on it stay as they are',
+        parameters: [{ $ref: '#/components/parameters/DeviceKey' }],
+        responses: { '200': { description: OK }, '409': { $ref: '#/components/responses/Error' } },
+      }
+  /v1/admin/device-cascades:
+    get:
+      {
+        tags: [Admin],
+        summary: 'Device walks, newest first. Query `status`, `cursor`, `limit`.',
+        responses: { '200': { description: '`{ items: DeviceCascadeRow[], nextCursor }`' } },
+      }
+  /v1/admin/device-cascades/{id}:
+    get:
+      {
+        tags: [Admin],
+        summary: 'One walk with its summary',
+        parameters: [{ $ref: '#/components/parameters/CascadeId' }],
+        responses: { '200': { description: 'DeviceCascadeDetail' } },
+      }
+  /v1/admin/device-cascades/{id}/resume:
+    post:
+      {
+        tags: [Admin],
+        summary: 'Go on with a walk that stopped at a limit (fresh limits). 30 per hour.',
+        parameters: [{ $ref: '#/components/parameters/CascadeId' }],
+        responses:
+          {
+            '200': { description: 'DeviceBanSummary' },
+            '409': { $ref: '#/components/responses/Error' },
+          },
+      }
+  /v1/admin/device-cascades/{id}/revert:
+    post:
+      {
+        tags: [Admin],
+        summary: 'Unban what the walk banned (if still its ban) and lift its device blocks. Body `{ reason }`.',
+        parameters: [{ $ref: '#/components/parameters/CascadeId' }],
+        responses:
+          {
+            '200': { description: '`{ cascadeId, status, usersUnbanned, devicesUnblocked }`' },
+            '409': { $ref: '#/components/responses/Error' },
+          },
+      }
+  /v1/moderator/users/{uid}/ban:
+    post:
+      {
+        tags: [Admin],
+        summary: 'Platform moderators: ban for 1/7/30 days or until lifted, optionally with devices. Body `{ reason, days, banDevices }`.',
+        parameters:
+          [
+            { $ref: '#/components/parameters/Uid' },
+            { $ref: '#/components/parameters/IdempotencyKey' },
+          ],
+        responses: { '200': { description: '`{ until, devices, replayed, user }`' } },
+      }
+  /v1/moderator/users/{uid}/device-ban-preview:
+    get:
+      {
+        tags: [Admin],
+        summary: "Platform moderators' dry run of ban-with-devices. Query `days`.",
+        parameters: [{ $ref: '#/components/parameters/Uid' }],
+        responses: { '200': { description: 'DeviceBanSummary' } },
+      }
+  /v1/moderator/users/{uid}/devices:
+    get:
+      {
+        tags: [Admin],
+        summary: "An account's devices (ModeratedDevice[])",
+        parameters: [{ $ref: '#/components/parameters/Uid' }],
+        responses: { '200': { description: OK } },
+      }
+  /v1/moderator/devices/{deviceKey}/ban-preview:
+    get:
+      {
+        tags: [Admin],
+        summary: "Platform moderators' dry run of blocking a device",
+        parameters: [{ $ref: '#/components/parameters/DeviceKey' }],
+        responses: { '200': { description: 'DeviceBanSummary' } },
+      }
+  /v1/moderator/devices/{deviceKey}/ban:
+    post:
+      {
+        tags: [Admin],
+        summary: 'Block a device and walk from it. Never your own phone, nor one staff or a moderator uses (403). Moderators never unblock.',
+        parameters:
+          [
+            { $ref: '#/components/parameters/DeviceKey' },
+            { $ref: '#/components/parameters/IdempotencyKey' },
+          ],
+        responses: { '200': { description: 'DeviceBanSummary' } },
       }
   /v1/admin/users/{uid}/recharge:
     post:

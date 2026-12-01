@@ -3,19 +3,30 @@ import {
   Alert,
   App as AntApp,
   Button,
+  Card,
+  Drawer,
   Form,
   Image,
   Input,
+  Segmented,
   Select,
   Space,
-  Switch,
   Table,
+  Tabs,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { PkBattle } from '@bigboss/shared';
+import type {
+  AdminDevice,
+  DeviceAccount,
+  DeviceBanSummary,
+  DeviceCascadeRow,
+  DeviceCascadeStatus,
+  PkBattle,
+} from '@bigboss/shared';
 import { get, send } from '../../lib/api';
 import { ago, dateTime, diamonds, num } from '../../lib/format';
 import {
@@ -28,6 +39,12 @@ import {
 } from '../../components/common';
 import { ServerTable } from '../../components/ServerTable';
 import { FormModal } from '../../components/FormModal';
+import {
+  DeviceActions,
+  DeviceBanPreview,
+  DeviceBanTag,
+  DeviceCell,
+} from '../../components/DeviceBans';
 import { useAuth } from '../../auth/useAuth';
 
 // ── Reports ──────────────────────────────────────────────────────────────────────
@@ -490,72 +507,342 @@ export function FeedModerationPage() {
 
 // ── Device bans ─────────────────────────────────────────────────────────────────
 
+const WALK_KIND: Record<DeviceCascadeRow['kind'], string> = {
+  user: 'Ban with devices',
+  device: 'Device block',
+  auto: 'Automatic (banned account on a new phone)',
+  auto_flagged: 'Automatic, needs review (staff on the phone)',
+};
+
+const WALK_STATUS_COLOR: Record<DeviceCascadeStatus, string> = {
+  running: 'blue',
+  queued: 'blue',
+  completed: 'green',
+  truncated: 'orange',
+  flagged_for_review: 'gold',
+  reverted: 'default',
+};
+
 export function DeviceBansPage() {
-  const [open, setOpen] = useState(false);
   return (
     <>
       <PageHeader
         title="Device bans"
-        subtitle="Banned devices cannot use the app on any account"
-        extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setOpen(true)}>
-            Ban device
-          </Button>
-        }
+        subtitle="A blocked phone can't use the app on any account, nor make new ones. Walks follow an account's phones to the other accounts on them."
       />
-      <ServerTable<{ _id: string; reason: string; by: string; createdAt: string }>
-        queryKey="device-bans"
-        url="/admin/devices/bans"
-        rowKey="_id"
+      <Tabs
+        items={[
+          { key: 'devices', label: 'Devices', children: <DevicesTab /> },
+          { key: 'walks', label: 'Walks', children: <WalksTab /> },
+        ]}
+      />
+    </>
+  );
+}
+
+function DevicesTab() {
+  const [q, setQ] = useState('');
+  const [status, setStatus] = useState<'blocked' | 'all'>('blocked');
+  const [drawer, setDrawer] = useState<string | null>(null);
+  return (
+    <>
+      <ServerTable<AdminDevice>
+        queryKey="devices"
+        url="/admin/devices"
+        filters={{ q: q.trim() || undefined, status }}
+        rowKey="deviceKey"
+        toolbar={
+          <FilterBar>
+            <Input.Search
+              allowClear
+              placeholder="User ID, uid, or device key (dk_…)"
+              style={{ width: 300 }}
+              onSearch={setQ}
+            />
+            <Segmented
+              value={status}
+              onChange={(v) => setStatus(v as 'blocked' | 'all')}
+              options={[
+                { value: 'blocked', label: 'Blocked only' },
+                { value: 'all', label: 'All devices' },
+              ]}
+            />
+          </FilterBar>
+        }
         columns={[
+          { title: 'Device', key: 'device', render: (_, d) => <DeviceCell device={d} /> },
+          { title: 'Status', key: 'ban', render: (_, d) => <DeviceBanTag ban={d.ban} /> },
           {
-            title: 'Device',
-            dataIndex: '_id',
-            render: (d: string) => (
-              <Typography.Text code copyable>
-                {d}
-              </Typography.Text>
+            title: 'Accounts',
+            dataIndex: 'accountCount',
+            render: (n: number, d) => (
+              <Button size="small" type="link" onClick={() => setDrawer(d.deviceKey)}>
+                {num(n)}
+              </Button>
             ),
           },
-          { title: 'Reason', dataIndex: 'reason' },
-          { title: 'By', dataIndex: 'by' },
-          { title: 'When', dataIndex: 'createdAt', render: dateTime },
+          {
+            title: 'Blocked',
+            key: 'at',
+            render: (_, d) => (d.ban ? dateTime(d.ban.at) : '—'),
+          },
+          { title: 'Last seen', dataIndex: 'lastSeenAt', render: ago },
           {
             title: '',
             key: 'a',
-            render: (_, d) => (
-              <ActionButton
-                label="Unban"
-                confirm="Lift this device ban?"
-                run={() => send('delete', `/admin/devices/bans/${encodeURIComponent(d._id)}`)}
-                invalidate={[['device-bans']]}
-              />
-            ),
+            render: (_, d) => <DeviceActions device={d} invalidate={[['device', d.deviceKey]]} />,
           },
         ]}
       />
-      <FormModal<{ deviceId: string; reason: string; cascade: boolean }>
-        open={open}
-        title="Ban device"
-        onClose={() => setOpen(false)}
-        initialValues={{ cascade: true }}
-        invalidate={[['device-bans']]}
-        submit={(v) => send('post', '/admin/devices/bans', v)}
+      <DeviceDrawer deviceKey={drawer} onClose={() => setDrawer(null)} />
+    </>
+  );
+}
+
+interface DeviceDetail {
+  device: AdminDevice;
+  ban: AdminDevice['ban'];
+  history: (NonNullable<AdminDevice['ban']> & {
+    open: boolean;
+    by: string | null;
+    liftedAt: string | null;
+    liftedBy: string | null;
+    liftReason: string | null;
+  })[];
+  accounts: DeviceAccount[];
+  truncated: boolean;
+}
+
+function DeviceDrawer({ deviceKey, onClose }: { deviceKey: string | null; onClose: () => void }) {
+  const q = useQuery({
+    queryKey: ['device', deviceKey],
+    queryFn: () => get<DeviceDetail>(`/admin/devices/${deviceKey}`),
+    enabled: !!deviceKey,
+  });
+  const d = q.data;
+  return (
+    <Drawer open={!!deviceKey} onClose={onClose} title="Device" size="large">
+      {q.error && <Alert type="error" showIcon message={(q.error as Error).message} />}
+      {d && (
+        <Space direction="vertical" size="middle" style={{ width: '100%' }}>
+          <DeviceCell device={d.device} />
+          <Space>
+            <DeviceBanTag ban={d.ban} />
+            <DeviceActions device={d.device} invalidate={[['device', deviceKey]]} />
+          </Space>
+          {d.ban && <Typography.Text>Reason: {d.ban.reason}</Typography.Text>}
+          <Typography.Title level={5} style={{ margin: 0 }}>
+            Accounts on this device{d.truncated ? ' (newest 200)' : ''}
+          </Typography.Title>
+          <Table<DeviceAccount>
+            size="small"
+            rowKey="uid"
+            pagination={false}
+            dataSource={d.accounts}
+            columns={[
+              {
+                title: 'Account',
+                key: 'u',
+                render: (_, a) => <UserCell user={a.user} fallbackId={a.uid} />,
+              },
+              {
+                title: 'Status',
+                key: 's',
+                render: (_, a) => (
+                  <Space size={4} wrap>
+                    <StatusTag status={a.status} />
+                    {a.ban?.source === 'device_cascade' && <Tag>by a walk</Tag>}
+                    {a.isStaff && <Tag color="purple">staff</Tag>}
+                    {a.isPlatformModerator && <Tag color="blue">moderator</Tag>}
+                  </Space>
+                ),
+              },
+              { title: 'Last seen here', dataIndex: 'lastSeenAt', render: ago },
+            ]}
+          />
+          {d.history.length > 0 && (
+            <>
+              <Typography.Title level={5} style={{ margin: 0 }}>
+                Blocks
+              </Typography.Title>
+              <Table
+                size="small"
+                rowKey={(h) => `${h.at}:${h.cascadeId}`}
+                pagination={false}
+                dataSource={d.history}
+                columns={[
+                  { title: 'Blocked', dataIndex: 'at', render: dateTime },
+                  { title: 'Reason', dataIndex: 'reason' },
+                  {
+                    title: 'Until',
+                    dataIndex: 'until',
+                    render: (u: string | null) => (u ? dateTime(u) : 'Permanent'),
+                  },
+                  {
+                    title: 'Lifted',
+                    key: 'l',
+                    render: (_, h) =>
+                      h.open ? '—' : `${dateTime(h.liftedAt)} · ${h.liftReason ?? ''}`,
+                  },
+                ]}
+              />
+            </>
+          )}
+        </Space>
+      )}
+    </Drawer>
+  );
+}
+
+function WalksTab() {
+  const { can } = useAuth();
+  const { modal } = AntApp.useApp();
+  const qc = useQueryClient();
+  const [status, setStatus] = useState<DeviceCascadeStatus | undefined>();
+  const [revert, setRevert] = useState<DeviceCascadeRow | null>(null);
+  const list = useInfiniteQuery({
+    queryKey: ['device-cascades', status],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      get<{ items: DeviceCascadeRow[]; nextCursor: string | null }>('/admin/device-cascades', {
+        limit: 50,
+        cursor: pageParam,
+        status,
+      }),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+  const rows = list.data?.pages.flatMap((p) => p.items) ?? [];
+  const resume = useMutation({
+    mutationFn: (id: string) =>
+      send<DeviceBanSummary>('post', `/admin/device-cascades/${id}/resume`),
+    onSuccess: async (summary) => {
+      modal.info({ title: 'Resumed', width: 600, content: <DeviceBanPreview summary={summary} /> });
+      await qc.invalidateQueries({ queryKey: ['device-cascades'] });
+      await qc.invalidateQueries({ queryKey: ['devices'] });
+    },
+    onError: (e: Error) => modal.error({ title: 'Could not resume', content: e.message }),
+  });
+  return (
+    <>
+      <Card variant="borderless" styles={{ body: { padding: 0 } }}>
+        <div className="bb-table-toolbar" style={{ padding: 12 }}>
+          <Select
+            allowClear
+            placeholder="Any status"
+            style={{ width: 220 }}
+            value={status}
+            onChange={setStatus}
+            options={(Object.keys(WALK_STATUS_COLOR) as DeviceCascadeStatus[]).map((s) => ({
+              value: s,
+              label: s.replace(/_/g, ' '),
+            }))}
+          />
+        </div>
+        {list.error && (
+          <Alert
+            type="error"
+            showIcon
+            message={(list.error as Error).message}
+            style={{ margin: 16 }}
+          />
+        )}
+        <Table<DeviceCascadeRow>
+          rowKey="id"
+          loading={list.isFetching}
+          dataSource={rows}
+          pagination={false}
+          scroll={{ x: 'max-content' }}
+          columns={[
+            { title: 'Started', dataIndex: 'startedAt', render: dateTime },
+            {
+              title: 'Kind',
+              dataIndex: 'kind',
+              render: (k: DeviceCascadeRow['kind']) => WALK_KIND[k],
+            },
+            {
+              title: 'From',
+              key: 'from',
+              render: (_, w) =>
+                w.rootKind === 'user' || w.root ? (
+                  <UserCell user={w.root} fallbackId={w.rootId} />
+                ) : (
+                  <Typography.Text code>{w.rootId.slice(0, 12)}</Typography.Text>
+                ),
+            },
+            {
+              title: 'By',
+              key: 'by',
+              render: (_, w) =>
+                w.actorId ? <UserCell user={w.actor} fallbackId={w.actorId} /> : 'System',
+            },
+            { title: 'Reason', dataIndex: 'reason', ellipsis: true },
+            { title: 'Accounts', dataIndex: 'accountsBanned', render: num },
+            { title: 'Devices', dataIndex: 'devicesBanned', render: num },
+            { title: 'Skipped', dataIndex: 'skipped', render: num },
+            {
+              title: 'Until',
+              dataIndex: 'until',
+              render: (u: string | null) => (u ? dateTime(u) : 'Permanent'),
+            },
+            {
+              title: 'Status',
+              key: 'status',
+              render: (_, w) => (
+                <Tooltip title={w.revertReason ?? w.truncationReason?.replace(/_/g, ' ')}>
+                  <Tag color={WALK_STATUS_COLOR[w.status]}>{w.status.replace(/_/g, ' ')}</Tag>
+                </Tooltip>
+              ),
+            },
+            {
+              title: '',
+              key: 'a',
+              render: (_, w) => (
+                <Space size={4}>
+                  {w.status === 'truncated' && can('devices.ban') && (
+                    <Button
+                      size="small"
+                      loading={resume.isPending && resume.variables === w.id}
+                      onClick={() => resume.mutate(w.id)}
+                    >
+                      Resume
+                    </Button>
+                  )}
+                  {(w.status === 'completed' || w.status === 'truncated') &&
+                    can('devices.ban') &&
+                    can('users.moderate') && (
+                      <Button size="small" danger onClick={() => setRevert(w)}>
+                        Revert
+                      </Button>
+                    )}
+                </Space>
+              ),
+            },
+          ]}
+        />
+        {list.hasNextPage && (
+          <div style={{ padding: 12, textAlign: 'center' }}>
+            <Button loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()}>
+              Load more
+            </Button>
+          </div>
+        )}
+      </Card>
+      <FormModal<{ reason: string }>
+        open={!!revert}
+        title="Revert walk"
+        okText="Revert"
+        onClose={() => setRevert(null)}
+        invalidate={[['device-cascades'], ['devices'], ['users']]}
+        submit={(v) => send('post', `/admin/device-cascades/${revert!.id}/revert`, v)}
       >
         {() => (
           <>
-            <Form.Item name="deviceId" label="Device ID" rules={[{ required: true, min: 6 }]}>
-              <Input />
-            </Form.Item>
+            <Typography.Paragraph type="secondary">
+              Unbans the {revert?.accountsBanned} account(s) this walk banned (unless banned again
+              since) and lifts its {revert?.devicesBanned} device block(s).
+            </Typography.Paragraph>
             <Form.Item name="reason" label="Reason" rules={[{ required: true, min: 3 }]}>
               <Input maxLength={300} />
-            </Form.Item>
-            <Form.Item
-              name="cascade"
-              label="Also ban every account seen on this device"
-              valuePropName="checked"
-            >
-              <Switch />
             </Form.Item>
           </>
         )}

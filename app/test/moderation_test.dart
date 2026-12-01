@@ -51,6 +51,32 @@ class _FakeModeration implements ModerationRepository {
     return Paged(items: [ModeratedUser.fromJson(_row('u-$query'))]);
   }
 
+  DeviceBanSummary preview = const DeviceBanSummary(
+    accountsBanned: 6,
+    devicesBanned: 3,
+  );
+  final bans = <({String uid, bool banDevices, String key})>[];
+
+  @override
+  Future<DeviceBanSummary> deviceBanPreview(String uid, {int? days}) async =>
+      preview;
+
+  @override
+  Future<({ModeratedUser user, DeviceBanSummary? devices, bool replayed})> ban(
+    String uid, {
+    required String reason,
+    int? days,
+    bool banDevices = false,
+    required String idempotencyKey,
+  }) async {
+    bans.add((uid: uid, banDevices: banDevices, key: idempotencyKey));
+    return (
+      user: ModeratedUser.fromJson(_row(uid, status: 'banned')),
+      devices: banDevices ? preview : null,
+      replayed: false,
+    );
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw UnimplementedError('${invocation.memberName}');
@@ -94,15 +120,48 @@ void main() {
       expect(banned.bannedUntil, isNull);
       expect(ModeratedUser.fromJson(_row('m', mod: true)).isProtected, isTrue);
 
-      final preview = DeviceBanPreview.fromJson({
-        'devices': 2,
-        'accounts': 3,
-        'alreadyBanned': 1,
-        'skipped': [
+      final preview = DeviceBanSummary.fromJson({
+        'cascadeId': null,
+        'status': 'truncated',
+        'devicesBanned': 2,
+        'accountsBanned': 3,
+        'alreadyBannedAccounts': 1,
+        'alreadyBannedDevices': 1,
+        'accountsSkipped': [
           {'uid': 'mod', 'reason': 'Platform moderator', 'user': null},
+          {'uid': 'odd'},
         ],
+        'devicesSkipped': [
+          {'deviceKey': 'dk_1', 'reason': 'This is the device you are using.'},
+        ],
+        'truncated': true,
       });
-      expect(preview.skipped.single.reason, 'Platform moderator');
+      expect(preview.accountsSkipped.first.reason, 'Platform moderator');
+      // A skipped account without a reason still reads.
+      expect(preview.accountsSkipped.last.reason, 'Skipped.');
+      expect(preview.alreadyBanned, 2);
+      expect(preview.devicesSkipped, 1);
+      expect(preview.summary, contains('Stopped at a limit'));
+      expect(
+        const DeviceBanSummary(accountsBanned: 1, queued: true).summary,
+        '1 account banned, 0 devices blocked so far. Continuing in the background.',
+      );
+      // Missing lists read as empty.
+      expect(DeviceBanSummary.fromJson(const {}).accountsSkipped, isEmpty);
+
+      final device = ModeratedDevice.fromJson({
+        'deviceKey': 'dk_abc',
+        'name': '',
+        'platform': 'ios',
+        'isPhysicalDevice': false,
+        'accountCount': 3,
+        'ban': {'reason': 'Fraud', 'until': null, 'source': 'cascade'},
+        'isYours': false,
+      });
+      expect(device.label, 'iPhone');
+      expect(device.blocked, isTrue);
+      expect(device.ban!.source, 'cascade');
+      expect(device.isPhysicalDevice, isFalse);
 
       final session = LiveSession.fromJson({
         'room': <String, dynamic>{},
@@ -181,6 +240,48 @@ void main() {
     await tester.pump();
     expect(submit().onPressed, isNotNull);
     expect(find.text('Permanent'), findsOneWidget);
+  });
+
+  testWidgets('ban with devices previews first and confirms a big walk twice', (
+    tester,
+  ) async {
+    final repo = _FakeModeration();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [moderationRepo.overrideWithValue(repo)],
+        child: MaterialApp(
+          theme: BBTheme.light(),
+          home: const Scaffold(
+            body: BanSheet(
+              user: UserBrief(id: 'u', shortId: '1', displayName: 'Rowdy'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.enterText(find.byKey(const Key('ban-reason')), 'Alt ring');
+    await tester.tap(find.text('Also block their devices'));
+    await tester.pump();
+    expect(find.text('Continue'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('ban-submit')));
+    // The sheet's spinner runs behind the dialog: pump frames, don't settle.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    // The preview: nothing banned yet, and 6 accounts need a second tick.
+    expect(find.textContaining('accounts will be banned'), findsOneWidget);
+    expect(repo.bans, isEmpty);
+    FilledButton confirm() =>
+        tester.widget<FilledButton>(find.byKey(const Key('walk-confirm')));
+    expect(confirm().onPressed, isNull);
+    await tester.tap(find.text('Yes, ban 6 accounts'));
+    await tester.pump();
+    expect(confirm().onPressed, isNotNull);
+    await tester.tap(find.byKey(const Key('walk-confirm')));
+    // The sheet's spinner runs until the ban answers: pump frames, don't settle.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(repo.bans.single.banDevices, isTrue);
+    expect(repo.bans.single.key, startsWith('app-'));
   });
 
   testWidgets('search waits for typing to stop and asks once', (tester) async {

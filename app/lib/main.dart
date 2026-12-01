@@ -11,7 +11,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import 'app.dart';
 import 'core/config/env.dart';
-import 'core/network/device_id.dart';
+import 'core/device/device_identity.dart';
 import 'core/providers.dart';
 
 Future<void> main() async {
@@ -44,11 +44,11 @@ Future<void> main() async {
     return true;
   };
 
-  final deviceId = await DeviceId.load();
+  final device = await DeviceIdentity.load();
   runApp(
     ProviderScope(
       retry: providerRetry,
-      overrides: [deviceIdProvider.overrideWithValue(deviceId.value)],
+      overrides: [deviceIdentityProvider.overrideWithValue(device)],
       child: const BigBossApp(),
     ),
   );

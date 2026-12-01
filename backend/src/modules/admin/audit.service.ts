@@ -1,10 +1,17 @@
 import type { Request } from 'express';
-import type { Filter } from 'mongodb';
+import type { ClientSession, Filter } from 'mongodb';
 import type { Ctx } from '../../context.js';
 import type { AuditLogDoc } from '../../db/schema.js';
 import { SHORT_ID_PATTERN } from '@bigboss/shared';
 import { clientIp, currentUser } from '../../lib/http.js';
 import { isPlatformModerator } from '../moderation/authority.js';
+
+/** Who a service-written audit row names: a uid (null = the system), its role and IP. */
+export interface AuditActor {
+  id: string | null;
+  role: AuditLogDoc['adminRole'];
+  ip: string;
+}
 
 /**
  * Append-only record of every admin write, and of every platform moderator action in the app.
@@ -36,6 +43,33 @@ export class AuditService {
     } catch (err) {
       this.ctx.log.error({ err, action }, 'audit log write failed');
     }
+  }
+
+  /**
+   * Rows written by a service on an actor's behalf, optionally inside its transaction (device
+   * walks commit their bans and their audit rows together). Throws, so a failed write rolls
+   * the transaction back; outside one, callers catch.
+   */
+  async recordMany(
+    actor: AuditActor,
+    rows: { action: string; target: { type: string; id: string | null }; payload?: unknown }[],
+    session?: ClientSession,
+  ): Promise<void> {
+    if (!rows.length) return;
+    const createdAt = this.ctx.clock.now();
+    await this.ctx.col.auditLogs.insertMany(
+      rows.map((r) => ({
+        adminId: actor.id ?? 'system',
+        adminRole: actor.id ? actor.role : 'system',
+        action: r.action,
+        targetType: r.target.type,
+        targetId: r.target.id,
+        payload: r.payload ?? null,
+        ip: actor.ip,
+        createdAt,
+      })),
+      session ? { session } : {},
+    );
   }
 
   /** An automated action with no admin behind it (SightGuard verdicts). Never throws. */

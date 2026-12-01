@@ -10,6 +10,7 @@ import { withDb } from './_db.js';
 import { lockAgencyMembers } from './lock-agency-members.js';
 import { removeInhouseGames } from './remove-inhouse-games.js';
 import { migrateToBdt } from './bdt-withdrawals.js';
+import { migrateDeviceKeys } from './device-keys.js';
 import { migrateToSingleCurrency } from './single-currency.js';
 
 interface Migration {
@@ -305,6 +306,13 @@ const MIGRATIONS: Migration[] = [
     id: '2026-11-30-bdt-withdrawals',
     async up(db) {
       console.log('  ', await migrateToBdt(db));
+    },
+  },
+  {
+    // Devices are known by hashed keys; old raw-id rows and blocks are converted.
+    id: '2026-12-01-device-keys',
+    async up(db) {
+      console.log('  ', await migrateDeviceKeys(db));
     },
   },
 ];

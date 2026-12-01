@@ -51,7 +51,7 @@ export interface UserDoc {
   email: string | null;
   phone: string | null;
   status: UserStatus;
-  ban: { reason: string; until: Date | null; by: string; at: Date } | null;
+  ban: UserBan | null;
   adminRole: AdminRole | null;
   /**
    * A platform moderator: an app user trusted to moderate from inside the app (no dashboard
@@ -745,21 +745,134 @@ export interface AccountDeletionRequestDoc {
   createdAt: Date;
 }
 
+/** An account ban (`users.ban`). `by` is a uid, or `system`. */
+export interface UserBan {
+  reason: string;
+  until: Date | null;
+  by: string;
+  at: Date;
+  /** Set on accounts a device walk reached (not on the account the walk started from). */
+  source?: 'device_cascade';
+  /** The device walk this ban belongs to: revert lifts only bans that still carry it. */
+  cascadeId?: string;
+  /** The account's agency when it was banned: its owner can't lift the ban. */
+  agencyId?: ObjectId | null;
+}
+
+/**
+ * One account seen on one device: the graph device walks follow. Keyed by hashed device
+ * keys (`lib/device-identity.ts`); raw platform ids are never stored. Kept when the account
+ * is deleted, so a banned user can't wash a phone by deleting accounts.
+ */
 export interface DeviceDoc {
   _id?: ObjectId;
   userId: string;
-  deviceId: string;
+  deviceKey: string;
+  installKey: string | null;
   platform: string | null;
+  /** Display only, as the app reported it at sign-in. Never part of the key. */
+  model: string | null;
+  manufacturer: string | null;
+  osVersion: string | null;
+  appVersion: string | null;
+  /** False on an emulator. */
+  isPhysicalDevice: boolean | null;
   firstSeenAt: Date;
   lastSeenAt: Date;
+  seenCount: number;
+  source: 'session' | 'request' | 'migration';
 }
 
+export type DeviceBanSource = 'manual' | 'cascade' | 'auto' | 'legacy';
+
+/**
+ * A blocked phone. At most one open row per device (partial unique index); lifting or expiry
+ * closes it and a new block inserts a new row, so the history stays. Active while
+ * `open && (until == null || until > now)`, matched on `deviceKey` or `installKey`.
+ */
 export interface DeviceBanDoc {
-  /** Normalised device id. */
-  _id: string;
+  _id: ObjectId;
+  deviceKey: string;
+  installKey: string | null;
   reason: string;
-  by: string;
-  createdAt: Date;
+  /** Uid, or null for the system (an automatic walk). */
+  by: string | null;
+  at: Date;
+  until: Date | null;
+  source: DeviceBanSource;
+  cascadeId: string;
+  /** The banned account the block came from: unbanning it lifts the block. */
+  originUserId: string | null;
+  open: boolean;
+  liftedAt: Date | null;
+  liftedBy: string | null;
+  liftReason: string | null;
+}
+
+export type DeviceCascadeKind = 'user' | 'device' | 'auto' | 'auto_flagged';
+export type DeviceCascadeStatus =
+  'running' | 'queued' | 'completed' | 'truncated' | 'flagged_for_review' | 'reverted';
+export type DeviceTruncation = 'max_users' | 'max_devices' | 'max_depth';
+
+/** A node waiting in a walk's frontier, with its distance from the start. */
+export interface WalkNode {
+  id: string;
+  depth: number;
+}
+
+export interface WalkSkip {
+  kind: 'user' | 'device';
+  id: string;
+  reason: string;
+}
+
+/**
+ * One device walk ("ban with devices", a device block, or an automatic walk): what it banned,
+ * what it skipped and why, and its saved frontier so a long or cut-short walk can go on.
+ */
+export interface DeviceCascadeDoc {
+  /** `csc_<uuid>`. */
+  _id: string;
+  /** Null for the system. */
+  actorId: string | null;
+  actorRole: string;
+  actorDeviceKeys: string[];
+  /** The client's `Idempotency-Key`, unique per actor. */
+  idempotencyKey: string | null;
+  kind: DeviceCascadeKind;
+  rootKind: 'user' | 'device';
+  rootId: string;
+  reason: string;
+  until: Date | null;
+  source: Exclude<DeviceBanSource, 'legacy'>;
+  originUserId: string | null;
+  /** Whether the actor could act on staff and platform moderators (`isStaff`) and on staff. */
+  actorIsStaff: boolean;
+  actorCanBanStaff: boolean;
+  status: DeviceCascadeStatus;
+  bannedUserIds: string[];
+  bannedDeviceKeys: string[];
+  alreadyBannedUserIds: string[];
+  alreadyBannedDeviceKeys: string[];
+  skipped: WalkSkip[];
+  failures: WalkSkip[];
+  warnings: string[];
+  pendingUsers: WalkNode[];
+  pendingDevices: WalkNode[];
+  visitedUserIds: string[];
+  visitedDeviceKeys: string[];
+  depthBase: number;
+  depthReached: number;
+  truncationReason: DeviceTruncation | null;
+  /** Who works on it: a run claims it with a lease, so two replicas never walk it at once. */
+  leaseUntil: Date | null;
+  /** Staff or moderators on the phone of an automatic walk that was flagged instead. */
+  staffUserIds: string[];
+  startedAt: Date;
+  finishedAt: Date | null;
+  revertedAt: Date | null;
+  revertedBy: string | null;
+  revertReason: string | null;
 }
 
 export interface PkHost {

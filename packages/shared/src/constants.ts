@@ -387,6 +387,11 @@ export const SOCKET = {
     coinBagUpdated: 'coinbag:updated',
     /** `{ bagId, status, serverNow }`. */
     coinBagClosed: 'coinbag:closed',
+    /**
+     * This account was banned, or the phone it is on was blocked (`BanDetails`). The server
+     * disconnects the socket right after; the app shows the Banned screen.
+     */
+    accountBanned: 'account:banned',
   },
 } as const;
 

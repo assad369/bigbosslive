@@ -242,7 +242,9 @@ class AgencyRankCard extends StatelessWidget {
                                   Row(
                                     children: [
                                       Flexible(
-                                        child: _DiamondPill(top.combinedDiamonds),
+                                        child: _DiamondPill(
+                                          top.combinedDiamonds,
+                                        ),
                                       ),
                                       const SizedBox(width: 8),
                                       Flexible(

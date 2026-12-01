@@ -90,7 +90,8 @@ export const AUDIT_ACTIONS: Record<string, ActionSpec> = {
   'user.ban': {
     label: 'Banned user',
     tone: 'danger',
-    summary: (p) => join(banLength(p), reason(p)),
+    summary: (p) =>
+      join(banLength(p), reason(p), p.banDevices === true && 'with devices', deviceSummary(p)),
   },
   'user.unban': { label: 'Lifted user ban', tone: 'success' },
   'user.short_id': {
@@ -179,7 +180,8 @@ export const AUDIT_ACTIONS: Record<string, ActionSpec> = {
   'moderator.user_ban': {
     label: 'Banned user',
     tone: 'danger',
-    summary: (p) => join(banLength(p), reason(p), p.banDevices === true && 'devices too'),
+    summary: (p) =>
+      join(banLength(p), reason(p), p.banDevices === true && 'with devices', deviceSummary(p)),
   },
   'moderator.user_unban': { label: 'Lifted user ban', tone: 'success' },
   'moderator.device_ban': {
@@ -193,7 +195,37 @@ export const AUDIT_ACTIONS: Record<string, ActionSpec> = {
     tone: 'danger',
     summary: (p) => join(reason(p), deviceSummary(p)),
   },
-  'device.unban': { label: 'Unbanned device', tone: 'success' },
+  'device.unban': {
+    label: 'Unblocked device',
+    tone: 'success',
+    summary: (p) =>
+      p.via === 'account_unban' ? 'The account it came from was unbanned' : reason(p),
+  },
+  'device.walk_ban_user': {
+    label: 'Banned account on a blocked device',
+    tone: 'danger',
+    summary: reason,
+  },
+  'device.walk_ban_device': { label: 'Blocked device in a walk', tone: 'danger', summary: reason },
+  'device.walk_flagged': {
+    label: 'Automatic device walk needs review',
+    tone: 'warning',
+    summary: () => 'A banned account signed in on a phone staff or a moderator uses',
+  },
+  'device.walk_resume': { label: 'Resumed device walk', tone: 'warning' },
+  'device.walk_revert': {
+    label: 'Reverted device walk',
+    tone: 'success',
+    summary: (p) =>
+      join(
+        int(p, 'usersUnbanned') !== null &&
+          `${plural(int(p, 'usersUnbanned')!, 'account')} unbanned`,
+        int(p, 'devicesUnblocked') !== null &&
+          `${plural(int(p, 'devicesUnblocked')!, 'device')} unblocked`,
+        reason(p),
+      ),
+  },
+  'device.ban_expired': { label: 'Device block ran out', tone: 'success' },
   'report.resolve': {
     label: 'Resolved report',
     variant: (p) =>

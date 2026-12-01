@@ -34,7 +34,15 @@ export interface AdminUser {
     totalSent: number;
     liveSeconds: number;
   };
-  ban: { reason: string; until: string | null; by: string; at: string } | null;
+  ban: {
+    reason: string;
+    until: string | null;
+    by: string;
+    at: string;
+    /** Set when a device walk reached this account. */
+    source?: 'device_cascade';
+    cascadeId?: string;
+  } | null;
   /** Staff locked this user from sending gifts (`gifts.block`). */
   giftBlock?: { reason: string; by: string; at: string } | null;
   agencyId: string | null;

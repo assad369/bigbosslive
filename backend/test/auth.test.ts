@@ -81,16 +81,29 @@ describe('session bootstrap & auth', () => {
     expect(ok.body.user.status).toBe('active');
   });
 
-  it('enforces device bans', async () => {
+  it('enforces device bans, whatever the case of the header', async () => {
     await h.user('carol');
-    await h.ctx.services.moderation.banDevice('device-abc123', {
-      reason: 'fraud',
-      by: 'admin',
-      cascade: false,
-    });
-    const res = await h.api.get('/v1/me').set(h.as('carol')).set('X-Device-Id', 'DEVICE-ABC123');
+    await h.user('deviceAdmin', { adminRole: 'admin' });
+    const key = await h.link('carol', 'device-abc123');
+    const block = await h.api
+      .post(`/v1/admin/devices/${key}/ban`)
+      .set(h.as('deviceAdmin', 'admin'))
+      .send({ reason: 'fraud ring', days: null });
+    expect(block.status, JSON.stringify(block.body)).toBe(200);
+    // The block walked to the account on the phone.
+    expect((await h.api.get('/v1/me').set(h.as('carol'))).body.error.code).toBe('account_banned');
+    // Any other account is refused on that phone.
+    await h.user('dora');
+    const res = await h.api.get('/v1/me').set(h.as('dora')).set('X-Device-Id', 'DEVICE-ABC123');
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe('device_banned');
+    expect(res.body.error.details).toMatchObject({
+      reason: 'fraud ring',
+      until: null,
+      scope: 'device',
+    });
+    // Without device headers (the dashboard) there is nothing to match.
+    expect((await h.api.get('/v1/me').set(h.as('dora'))).status).toBe(200);
   });
 
   it('validates bodies with a structured error', async () => {

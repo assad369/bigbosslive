@@ -26,6 +26,7 @@ import {
   WITHDRAWAL_STATUSES,
   MEDIA_TYPES,
   type AdminUploadKind,
+  type DeviceBanSummary,
   type MediaType,
 } from '@bigboss/shared';
 import type { Ctx } from '../context.js';
@@ -55,6 +56,9 @@ import {
 } from '../lib/http.js';
 import { AppError, badRequest, forbidden, notFound } from '../lib/errors.js';
 import { addDays } from '../lib/time.js';
+import { DEVICE_KEY_PATTERN } from '../lib/device-identity.js';
+import { once } from '../lib/idempotency.js';
+import { banActorOf } from '../modules/devices/device-ban.service.js';
 import { CONFIG_SCHEMAS, type ConfigKey } from '../modules/config/config.service.js';
 import { giftInput } from '../modules/gifts/gifts.service.js';
 import { levelConfigInput } from '../modules/levels/levels.service.js';
@@ -117,6 +121,29 @@ export function adminRoutes(ctx: Ctx): Router {
     payload?: unknown,
   ) => s.audit.record(req, action, { type, id }, payload);
   const oid = (req: Request) => toObjectId(parseParams(req, idParams).id);
+  const adminBanInput = z.object({
+    reason: z.string().trim().min(3).max(300),
+    days: z.number().int().min(1).max(3650).nullable(),
+    /** Also block every phone the account used, and walk on from them. */
+    banDevices: z.boolean().default(false),
+  });
+  const previewQuery = z.object({ days: z.coerce.number().int().min(1).max(3650).optional() });
+  /**
+   * Nobody bans themselves; only super admins (`admins.manage`) ban staff; a device walk needs
+   * `devices.ban` too.
+   */
+  const assertCanBan = async (req: Request, uid: string, banDevices: boolean) => {
+    const me = currentUser(req);
+    if (uid === me.uid) throw badRequest('You can’t ban your own account');
+    const target = await ctx.col.users.findOne(
+      { _id: uid, status: { $ne: 'deleted' } },
+      { projection: { adminRole: 1 } },
+    );
+    if (!target) throw notFound('User');
+    if (target.adminRole && !hasPermission(me.adminRole, 'admins.manage'))
+      throw new AppError(403, 'target_protected', 'Only a super admin can ban a staff account');
+    if (banDevices && !hasPermission(me.adminRole, 'devices.ban')) throw forbidden();
+  };
   /**
    * A filter box takes a short ID or a uid. A short ID becomes its uid (any account status, so
    * banned users' history still shows); anything else is used as typed.
@@ -252,7 +279,7 @@ export function adminRoutes(ctx: Ctx): Router {
     const user = await ctx.col.users.findOne({ _id: uid });
     if (!user) throw notFound('User');
     const [devices, agencyMember, progress, liveRoom] = await Promise.all([
-      s.moderation.devicesForUser(uid),
+      s.deviceViews.devicesOf(uid, []),
       ctx.col.agencyMembers.findOne({ userId: uid }),
       s.levels.progress(user),
       user.liveRoomId ? ctx.col.liveRooms.findOne({ _id: user.liveRoomId }) : null,
@@ -301,29 +328,71 @@ export function adminRoutes(ctx: Ctx): Router {
     res.json({ user });
   });
 
+  /**
+   * Ban an account; with `banDevices`, also every phone it used and the accounts on them (a
+   * device walk, `devices.ban` too). An `Idempotency-Key` makes a retry return the first result.
+   */
   r.post('/users/:uid/ban', can('users.moderate'), async (req, res) => {
     const { uid } = parseParams(req, uidParam);
-    const { reason, days } = parseBody(
-      req,
-      z.object({
-        reason: z.string().trim().min(3).max(300),
-        days: z.number().int().min(1).max(3650).nullable(),
-      }),
-    );
-    await s.users.ban(uid, {
-      reason,
-      until: days ? addDays(ctx.clock.now(), days) : null,
-      by: currentUser(req).uid,
-    });
-    await audit(req, 'user.ban', 'user', uid, { reason, days });
-    res.status(204).end();
+    const input = parseBody(req, adminBanInput);
+    const actor = banActorOf(req);
+    await assertCanBan(req, uid, input.banDevices);
+    const key = req.header('idempotency-key') ? idempotencyKey(req) : null;
+    const until = input.days ? addDays(ctx.clock.now(), input.days) : null;
+    let devices: DeviceBanSummary | null = null;
+    let replayed = false;
+    if (input.banDevices) {
+      devices = await s.deviceBans.banUserWithDevices(
+        actor,
+        uid,
+        { reason: input.reason, until },
+        key ? `admin_ban:${uid}:${key}` : null,
+      );
+      replayed = devices.replayed;
+    } else if (key) {
+      replayed = (
+        await once(ctx, 'admin_ban', currentUser(req).uid, `${uid}:${key}`, async () => {
+          await s.users.ban(uid, { reason: input.reason, until, by: currentUser(req).uid });
+          return true;
+        })
+      ).replayed;
+    } else await s.users.ban(uid, { reason: input.reason, until, by: currentUser(req).uid });
+    if (!replayed)
+      await audit(req, 'user.ban', 'user', uid, {
+        reason: input.reason,
+        days: input.days,
+        ...(devices
+          ? {
+              banDevices: true,
+              cascadeId: devices.cascadeId,
+              accountsBanned: devices.accountsBanned,
+              devicesBanned: devices.devicesBanned,
+            }
+          : {}),
+      });
+    res.json({ until: until?.toISOString() ?? null, devices, replayed });
+  });
+
+  /** What ban-with-devices would do: the same walk, writing nothing. */
+  r.get('/users/:uid/device-ban-preview', can('users.moderate'), async (req, res) => {
+    const { uid } = parseParams(req, uidParam);
+    const { days } = parseQuery(req, previewQuery);
+    await assertCanBan(req, uid, true);
+    const until = days ? addDays(ctx.clock.now(), days) : null;
+    res.json(await s.deviceBans.preview(banActorOf(req), { kind: 'user', id: uid }, until));
   });
 
   r.post('/users/:uid/unban', can('users.moderate'), async (req, res) => {
     const { uid } = parseParams(req, uidParam);
-    await s.users.unban(uid);
+    await s.deviceBans.assertMayLift(banActorOf(req), [uid]);
+    await s.users.unban(uid, { by: currentUser(req).uid, reason: 'Unbanned by staff' });
     await audit(req, 'user.unban', 'user', uid);
     res.status(204).end();
+  });
+
+  r.get('/users/:uid/devices', can('users.read'), async (req, res) => {
+    const { uid } = parseParams(req, uidParam);
+    res.json({ items: await s.deviceViews.devicesOf(uid, []) });
   });
 
   r.post('/users/:uid/short-id', can('users.edit'), async (req, res) => {
@@ -1056,49 +1125,109 @@ export function adminRoutes(ctx: Ctx): Router {
     res.status(204).end();
   });
 
-  r.get('/devices/bans', can('devices.ban'), async (req, res) => {
-    const q = parseQuery(req, pageQuery);
-    const [items, total] = await Promise.all([
-      ctx.col.deviceBans
-        .find()
-        .sort({ createdAt: -1 })
-        .skip((q.page - 1) * q.pageSize)
-        .limit(q.pageSize)
-        .toArray(),
-      ctx.col.deviceBans.countDocuments(),
-    ]);
-    res.json({ items, total, page: q.page, pageSize: q.pageSize });
+  // ── Devices and device walks ───────────────────────────────────────────────────
+  const deviceParams = z.object({ deviceKey: z.string().regex(DEVICE_KEY_PATTERN) });
+  // Blocks and resumes walk the device graph: their own limit per staff member.
+  const walkLimiter = createRateLimiter(ctx.redis, {
+    windowMs: 3_600_000,
+    limit: 30,
+    prefix: 'device-walk',
+    byUser: true,
   });
 
-  r.post('/devices/bans', can('devices.ban'), async (req, res) => {
-    const { deviceId, reason, cascade } = parseBody(
+  r.get('/devices', can('devices.ban'), async (req, res) => {
+    const q = parseQuery(
       req,
-      z.object({
-        deviceId: z.string().trim().toLowerCase().min(6).max(128),
-        reason: z.string().trim().min(3).max(300),
-        cascade: z.boolean().default(true),
+      pageQuery.extend({
+        q: z.string().trim().max(80).optional(),
+        status: z.enum(['blocked', 'all']).default('blocked'),
       }),
     );
-    const result = await s.moderation.banDevice(deviceId, {
-      reason,
-      by: currentUser(req).uid,
-      cascade,
-    });
-    await audit(req, 'device.ban', 'device', deviceId, { reason, cascade, ...result });
+    res.json(await s.deviceViews.list(q));
+  });
+
+  r.get('/devices/:deviceKey', can('devices.ban'), async (req, res) => {
+    res.json(await s.deviceViews.detail(parseParams(req, deviceParams).deviceKey));
+  });
+
+  r.get('/devices/:deviceKey/ban-preview', can('devices.ban'), async (req, res) => {
+    const { deviceKey } = parseParams(req, deviceParams);
+    const { days } = parseQuery(req, previewQuery);
+    const actor = banActorOf(req);
+    await s.deviceBans.assertDeviceBannable(actor, deviceKey);
+    const until = days ? addDays(ctx.clock.now(), days) : null;
+    res.json(await s.deviceBans.preview(actor, { kind: 'device', id: deviceKey }, until));
+  });
+
+  /** Block a device and walk from it: the accounts on it, their other phones, and so on. */
+  r.post('/devices/:deviceKey/ban', can('devices.ban'), walkLimiter, async (req, res) => {
+    const { deviceKey } = parseParams(req, deviceParams);
+    const input = parseBody(
+      req,
+      z.object({ reason: adminBanInput.shape.reason, days: adminBanInput.shape.days }),
+    );
+    const actor = banActorOf(req);
+    await s.deviceBans.assertDeviceBannable(actor, deviceKey);
+    const key = req.header('idempotency-key') ? idempotencyKey(req) : null;
+    const result = await s.deviceBans.banDevice(
+      actor,
+      deviceKey,
+      { reason: input.reason, until: input.days ? addDays(ctx.clock.now(), input.days) : null },
+      key ? `admin_device_ban:${deviceKey}:${key}` : null,
+    );
+    if (!result.replayed)
+      await audit(req, 'device.ban', 'device', deviceKey, {
+        reason: input.reason,
+        days: input.days,
+        cascadeId: result.cascadeId,
+        accountsBanned: result.accountsBanned,
+        devicesBanned: result.devicesBanned,
+      });
     res.json(result);
   });
 
-  r.delete('/devices/bans/:deviceId', can('devices.ban'), async (req, res) => {
-    const { deviceId } = z.object({ deviceId: z.string().min(1).max(128) }).parse(req.params);
-    await s.moderation.unbanDevice(deviceId);
-    await audit(req, 'device.unban', 'device', deviceId);
-    res.status(204).end();
+  /** Lift one device block. The accounts on it stay as they are. Audited by the service. */
+  r.post('/devices/:deviceKey/unban', can('devices.ban'), async (req, res) => {
+    const { deviceKey } = parseParams(req, deviceParams);
+    const { reason } = parseBody(req, z.object({ reason: z.string().trim().min(3).max(300) }));
+    res.json(await s.deviceBans.unblockDevice(banActorOf(req), deviceKey, reason));
   });
 
-  r.get('/devices/:deviceId/users', can('devices.ban'), async (req, res) => {
-    const { deviceId } = z.object({ deviceId: z.string().min(1).max(128) }).parse(req.params);
-    res.json({ items: await s.moderation.usersForDevice(deviceId) });
+  r.get('/device-cascades', can('devices.ban'), async (req, res) => {
+    const q = parseQuery(
+      req,
+      cursorQuery.extend({
+        status: z
+          .enum(['running', 'queued', 'completed', 'truncated', 'flagged_for_review', 'reverted'])
+          .optional(),
+      }),
+    );
+    res.json(await s.deviceViews.cascades(q));
   });
+
+  const cascadeParams = z.object({ id: z.string().regex(/^csc_[0-9a-f-]{36}$/) });
+
+  r.get('/device-cascades/:id', can('devices.ban'), async (req, res) => {
+    res.json(await s.deviceViews.cascade(parseParams(req, cascadeParams).id));
+  });
+
+  /** Go on with a walk that stopped at a limit (fresh limits, the walk's own rules). */
+  r.post('/device-cascades/:id/resume', can('devices.ban'), walkLimiter, async (req, res) => {
+    const { id } = parseParams(req, cascadeParams);
+    res.json(await s.deviceBans.resume(banActorOf(req), id));
+  });
+
+  /** Unban what the walk banned (if still its ban) and lift its device blocks. */
+  r.post(
+    '/device-cascades/:id/revert',
+    can('devices.ban'),
+    can('users.moderate'),
+    async (req, res) => {
+      const { id } = parseParams(req, cascadeParams);
+      const { reason } = parseBody(req, z.object({ reason: z.string().trim().min(3).max(300) }));
+      res.json(await s.deviceBans.revert(banActorOf(req), id, reason));
+    },
+  );
 
   // ── Notifications & banners ────────────────────────────────────────────────────
   r.get('/announcements', can('notifications.send'), async (req, res) => {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:firebase_auth/firebase_auth.dart';
@@ -7,6 +8,8 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../data/repositories.dart';
 import '../models/models.dart';
+import 'ban/ban_state.dart';
+import 'device/device_identity.dart';
 import 'iap/iap_service.dart';
 import 'network/api_client.dart';
 import 'network/api_exception.dart';
@@ -23,15 +26,16 @@ Duration? providerRetry(int retryCount, Object error) {
   return null;
 }
 
-/// Overridden in `main.dart` once the persisted device id is loaded.
-final deviceIdProvider = Provider<String>(
-  (ref) => throw UnimplementedError('deviceIdProvider must be overridden'),
+/// Overridden in `main.dart` once this phone's ids are loaded.
+final deviceIdentityProvider = Provider<DeviceIdentity>(
+  (ref) =>
+      throw UnimplementedError('deviceIdentityProvider must be overridden'),
 );
 
 // Typed on the variable: `onMaintenance` reads providers that depend on this one.
 final Provider<ApiClient> apiProvider = Provider(
   (ref) => ApiClient(
-    deviceId: ref.watch(deviceIdProvider),
+    device: ref.watch(deviceIdentityProvider),
     // The router then shows the maintenance screen. Neither step calls an authed endpoint,
     // so a burst of rejected requests can't loop.
     onMaintenance: () {
@@ -40,6 +44,9 @@ final Provider<ApiClient> apiProvider = Provider(
       }
       ref.read(sessionProvider.notifier).revokeMaintenanceAccess();
     },
+    // The router then shows the Banned screen, from wherever the user was (a live included).
+    onBanned: (e) =>
+        ref.read(banProvider.notifier).set(BanInfo.fromException(e)),
   ),
 );
 
@@ -121,6 +128,8 @@ class SessionController extends AsyncNotifier<MeUser?> {
       debugPrint('google sign-out failed: $e');
     }
     await FirebaseAuth.instance.signOut();
+    // After the sign-out: the calls above may still be refused for the ban and set it again.
+    ref.read(banProvider.notifier).clear();
   }
 }
 
@@ -156,8 +165,22 @@ final meProvider = Provider<MeUser>((ref) {
 });
 
 final socketProvider = Provider<SocketService>((ref) {
-  final socket = SocketService();
+  final socket = SocketService(
+    deviceAuth: ref.watch(deviceIdentityProvider).socketAuth,
+    onRefused: (code) {
+      ref
+          .read(banProvider.notifier)
+          .set(BanInfo(isDevice: code == 'device_banned'));
+      // The handshake carries no reason: one API call fetches it (and `onBanned` keeps it).
+      unawaited(ref.read(accountRepo).me().then((_) {}, onError: (_) {}));
+    },
+  );
   ref.onDispose(socket.dispose);
+  final banned = socket.on('account:banned').listen((data) {
+    ref.read(banProvider.notifier).set(BanInfo.fromDetails(data));
+    socket.disconnect();
+  });
+  ref.onDispose(banned.cancel);
   ref.listen(sessionUidProvider, (prev, uid) {
     if (uid == null || (prev != null && prev != uid)) socket.disconnect();
     if (uid != null) socket.connect();

@@ -397,7 +397,7 @@ describe('SightGuard webhooks', () => {
     const rival = (await h.ctx.col.users.findOne({ _id: 'rival' }))!;
     expect(rival.status).toBe('banned');
     expect(rival.ban).toMatchObject({ by: 'system', until: null });
-    await h.ctx.services.users.unban('rival');
+    await h.ctx.services.users.unban('rival', { by: 'boss' });
   });
 
   it('still bans when an end_room retry finds the live already ended', async () => {
@@ -422,7 +422,7 @@ describe('SightGuard webhooks', () => {
       200,
     );
     expect((await h.ctx.col.users.findOne({ _id: 'guest' }))!.status).toBe('banned');
-    await users.unban('guest');
+    await users.unban('guest', { by: 'boss' });
   });
 
   it('applies a PK opponent violation to the opponent own live', async () => {

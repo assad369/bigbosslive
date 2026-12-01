@@ -296,9 +296,11 @@ export function privacyView(): View {
           account holder's name).
         </li>
         <li>
-          <b>Device and technical data:</b> a random ID created when the app is installed, a push
-          notification token, platform, app version, device model and operating system, IP address,
-          and crash reports.
+          <b>Device and technical data:</b> a random ID created when the app is installed, the
+          identifier your phone's system gives the app (the Android ID, or the iOS vendor
+          identifier; we store only a one-way hash of it), a push notification token, platform, app
+          version, device model and operating system, whether it is an emulator, IP address, and
+          crash reports.
         </li>
       </ul>
       <p>
@@ -312,7 +314,9 @@ export function privacyView(): View {
         <li>To run {O.appName}: accounts, lives, chat, messages, gifts, games and payouts.</li>
         <li>
           To keep people safe: automated and human review of content (including live video, audio,
-          images and text), age checks, handling reports, and preventing fraud and ban evasion.
+          images and text), age checks, handling reports, and preventing fraud and ban evasion. To
+          stop banned users coming back, we record which accounts sign in on which phone, so a ban
+          can cover a phone and the other accounts used on it.
         </li>
         <li>
           To process purchases, credit diamonds, review withdrawals and keep financial records.
@@ -413,6 +417,10 @@ export function privacyView(): View {
           Reports, moderation decisions and security logs: as long as needed to keep the service
           safe and meet legal duties. Evidence of child sexual abuse is preserved as the law
           requires.
+        </li>
+        <li>
+          Which accounts used which phone, and phone blocks: while the account exists, and after it
+          is deleted only if it was banned, so the ban can't be dodged with a new account.
         </li>
       </ul>
 
@@ -732,6 +740,10 @@ export function deleteAccountView(state: DeletionFormState = { kind: 'form' }): 
         <li>
           Reports and moderation and security records, and evidence of child sexual abuse, as long
           as safety and the law require.
+        </li>
+        <li>
+          If the account is banned: which phones it was used on, so the ban can't be dodged with a
+          new account.
         </li>
       </ul>
       <p>

@@ -221,31 +221,130 @@ export interface ModeratedUser {
   createdAt: IsoDate;
 }
 
+/** Whether a ban covers one account or a whole phone. */
+export type BanScope = 'account' | 'device';
+
+/**
+ * `error.details` of a 403 `account_banned` / `device_banned`, and the payload of the
+ * `account:banned` socket event.
+ */
+export interface BanDetails {
+  reason: string | null;
+  /** Null: until lifted. */
+  until: IsoDate | null;
+  scope: BanScope;
+}
+
+/** An active device block. */
+export interface DeviceBanInfo {
+  reason: string;
+  until: IsoDate | null;
+  at: IsoDate;
+  /** `manual` (a device was blocked), `cascade` (ban with devices), `auto`, `legacy`. */
+  source: 'manual' | 'cascade' | 'auto' | 'legacy';
+  cascadeId: string;
+}
+
 /** A device an account signed in from, as a platform moderator sees it. */
 export interface ModeratedDevice {
-  deviceId: string;
+  /** Opaque key (`dk_…`), never the phone's own id. */
+  deviceKey: string;
+  /** "Samsung SM-A515F", or a fallback such as "Android phone". */
+  name: string;
   platform: string | null;
+  model: string | null;
+  osVersion: string | null;
+  appVersion: string | null;
+  /** False on an emulator. */
+  isPhysicalDevice: boolean | null;
   lastSeenAt: IsoDate;
   /** Accounts that have signed in on it. */
   accountCount: number;
-  banned: boolean;
-  /** The moderator's own handset: it can't be banned from here. */
+  ban: DeviceBanInfo | null;
+  /** The moderator's own handset: it can't be blocked from here. */
   isYours: boolean;
 }
 
-/** What a device ban would do, before it is confirmed. Writes nothing. */
-export interface DeviceBanPreview {
-  devices: number;
-  /** Accounts that would be banned (already-banned ones are not counted). */
-  accounts: number;
-  alreadyBanned: number;
-  skipped: { user: UserBrief | null; uid: string; reason: string }[];
+/** A device in the admin dashboard. */
+export interface AdminDevice extends ModeratedDevice {
+  installKey: string | null;
+  firstSeenAt: IsoDate;
 }
 
-export interface DeviceBanResult {
+/** An account on a device, in the admin's device drawer. */
+export interface DeviceAccount {
+  user: UserBrief | null;
+  uid: string;
+  status: UserStatus;
+  ban: { reason: string; until: IsoDate | null; source: 'device_cascade' | null } | null;
+  isStaff: boolean;
+  isPlatformModerator: boolean;
+  firstSeenAt: IsoDate;
+  lastSeenAt: IsoDate;
+}
+
+export type DeviceCascadeStatus =
+  'running' | 'queued' | 'completed' | 'truncated' | 'flagged_for_review' | 'reverted';
+
+export type DeviceTruncation = 'max_users' | 'max_devices' | 'max_depth';
+
+/**
+ * What a device walk did ("ban with devices", or blocking one device), or, as a preview,
+ * would do. The preview runs the same walk without writing, so its numbers match the real run.
+ */
+export interface DeviceBanSummary {
+  /** Null for a preview. */
+  cascadeId: string | null;
+  status: DeviceCascadeStatus;
   devicesBanned: number;
   accountsBanned: number;
-  skipped: { uid: string; reason: string }[];
+  /** Accounts and devices already banned: left exactly as they were. */
+  alreadyBannedAccounts: number;
+  alreadyBannedDevices: number;
+  accountsSkipped: { uid: string; user: UserBrief | null; reason: string }[];
+  devicesSkipped: { deviceKey: string; reason: string }[];
+  failures: { kind: 'user' | 'device'; id: string; reason: string }[];
+  warnings: string[];
+  truncated: boolean;
+  truncationReason: DeviceTruncation | null;
+  /** Device hops from where it started. */
+  depthReached: number;
+  /** Still going in the background. */
+  queued: boolean;
+  /** The same request was already done: this is its result. */
+  replayed: boolean;
+}
+
+/** A device walk in the admin's Walks list. */
+export interface DeviceCascadeRow {
+  id: string;
+  kind: 'user' | 'device' | 'auto' | 'auto_flagged';
+  rootKind: 'user' | 'device';
+  rootId: string;
+  root: UserBrief | null;
+  actor: UserBrief | null;
+  /** Null when the system walked. */
+  actorId: string | null;
+  actorRole: string;
+  reason: string;
+  until: IsoDate | null;
+  status: DeviceCascadeStatus;
+  accountsBanned: number;
+  devicesBanned: number;
+  skipped: number;
+  truncationReason: DeviceTruncation | null;
+  staffUserIds: string[];
+  startedAt: IsoDate;
+  finishedAt: IsoDate | null;
+  revertedAt: IsoDate | null;
+  revertReason: string | null;
+}
+
+/** One walk in full: the row plus what it skipped and why. */
+export interface DeviceCascadeDetail extends DeviceCascadeRow {
+  summary: DeviceBanSummary;
+  bannedUserIds: string[];
+  bannedDeviceKeys: string[];
 }
 
 /** A host who banned this user from their lives. */

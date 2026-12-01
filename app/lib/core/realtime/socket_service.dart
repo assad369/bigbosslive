@@ -11,7 +11,14 @@ import '../config/env.dart';
 /// Personal events (chat, notifications, wallet) arrive here; the server addresses them to
 /// `user:<uid>`. Auth runs on every (re)connect with a fresh Firebase ID token.
 class SocketService {
-  SocketService();
+  SocketService({this.deviceAuth = const {}, this.onRefused});
+
+  /// This phone's ids, sent in the handshake so a device block reaches its sockets.
+  final Map<String, Object?> deviceAuth;
+
+  /// The server refused the handshake for good: `account_banned` or `device_banned`. No
+  /// retry follows (it would only be refused again).
+  final void Function(String code)? onRefused;
 
   io.Socket? _socket;
   final _events = StreamController<SocketEvent>.broadcast();
@@ -41,6 +48,9 @@ class SocketService {
     'coinbag:released',
     'coinbag:updated',
     'coinbag:closed',
+    // This account was banned, or this phone blocked (`BanDetails`); the server then closes
+    // the socket.
+    'account:banned',
   ];
 
   void connect() {
@@ -56,11 +66,11 @@ class SocketService {
           .setReconnectionDelayMax(10000)
           .setAuthFn((cb) {
             final user = FirebaseAuth.instance.currentUser;
-            if (user == null) return cb({});
+            if (user == null) return cb({...deviceAuth});
             user
                 .getIdToken()
-                .then((t) => cb({'token': t}))
-                .catchError((Object _) => cb({}));
+                .then((t) => cb({...deviceAuth, 'token': t}))
+                .catchError((Object _) => cb({...deviceAuth}));
           })
           .build(),
     );
@@ -78,6 +88,18 @@ class SocketService {
     });
     socket.onConnectError((e) {
       debugPrint('socket connect error: $e');
+      final refused = refusalOf(e);
+      if (refused != null) {
+        // Banned: stop here instead of knocking every few seconds.
+        _retry?.cancel();
+        _retry = null;
+        if (identical(_socket, socket)) {
+          _socket = null;
+          socket.dispose();
+        }
+        onRefused?.call(refused);
+        return;
+      }
       // A handshake the server rejects (e.g. a token that failed to verify) destroys the
       // socket and the client stops reconnecting. Retry it ourselves with backoff.
       if (socket.active || !identical(_socket, socket)) return;
@@ -90,6 +112,16 @@ class SocketService {
     });
     _socket = socket;
     socket.connect();
+  }
+
+  /// `account_banned` / `device_banned` when a handshake error says so.
+  @visibleForTesting
+  static String? refusalOf(Object? error) {
+    final text = '$error';
+    for (final code in const ['account_banned', 'device_banned']) {
+      if (text.contains(code)) return code;
+    }
+    return null;
   }
 
   void emit(String event, [Object? data]) => _socket?.emit(event, data);

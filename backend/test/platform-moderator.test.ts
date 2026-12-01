@@ -202,61 +202,81 @@ describe('moderation panel', () => {
     await setConfig({});
   });
 
-  it('previews and runs a device cascade that skips protected accounts and your own device', async () => {
-    const now = h.clock.now();
+  it('previews and runs a device walk that skips protected phones and your own', async () => {
     await h.user('cheater');
     await h.user('cheaterAlt');
-    const seen = (userId: string, deviceId: string) =>
-      h.ctx.col.devices.insertOne({
-        userId,
-        deviceId,
-        platform: 'android',
-        firstSeenAt: now,
-        lastSeenAt: now,
-      });
-    await seen('cheater', 'device-aaaa');
-    await seen('cheaterAlt', 'device-aaaa');
-    await seen('mod2', 'device-aaaa');
-    await seen('cheater', 'device-mine');
+    await h.user('cheaterAlt2');
+    const shared = await h.link('cheater', 'device-aaaa');
+    await h.link('cheaterAlt', 'device-aaaa');
+    await h.link('mod2', 'device-aaaa');
+    const clean = await h.link('cheater', 'device-bbbb');
+    await h.link('cheaterAlt2', 'device-bbbb');
+    const mine = await h.link('cheater', 'device-mine');
+    await h.link('mod', 'device-mine');
+    const asMod = { ...h.as('mod'), 'X-Device-Id': 'device-mine', 'X-Platform': 'android' };
 
-    const devices = await h.api
-      .get('/v1/moderator/users/cheater/devices')
-      .set(h.as('mod'))
-      .set('X-Device-Id', 'device-mine');
-    const mine = devices.body.items.find((d: { deviceId: string }) => d.deviceId === 'device-mine');
-    expect(mine.isYours).toBe(true);
-    expect(
-      devices.body.items.find((d: { deviceId: string }) => d.deviceId === 'device-aaaa')
-        .accountCount,
-    ).toBe(3);
+    const devices = await h.api.get('/v1/moderator/users/cheater/devices').set(asMod);
+    expect(devices.status, JSON.stringify(devices.body)).toBe(200);
+    type Row = { deviceKey: string; isYours: boolean; accountCount: number; name: string };
+    const rows = devices.body.items as Row[];
+    expect(rows.find((d) => d.deviceKey === mine)!.isYours).toBe(true);
+    expect(rows.find((d) => d.deviceKey === shared)!.accountCount).toBe(3);
+    expect(rows[0]!.name).toBe('Test Phone');
+    expect(JSON.stringify(rows)).not.toContain('device-aaaa');
 
-    const preview = await h.api
-      .get('/v1/moderator/users/cheater/device-ban-preview')
-      .set(h.as('mod'))
-      .set('X-Device-Id', 'device-mine');
-    expect(preview.body).toMatchObject({ devices: 1, accounts: 2 });
-    expect(preview.body.skipped.map((s: { uid: string }) => s.uid)).toEqual(['mod2']);
+    const preview = await h.api.get('/v1/moderator/users/cheater/device-ban-preview').set(asMod);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body).toMatchObject({ accountsBanned: 2, devicesBanned: 1, cascadeId: null });
+    const skipped = Object.fromEntries(
+      (preview.body.devicesSkipped as { deviceKey: string; reason: string }[]).map((d) => [
+        d.deviceKey,
+        d.reason,
+      ]),
+    );
+    expect(skipped[mine]).toMatch(/you are using/);
+    expect(skipped[shared]).toMatch(/staff account or platform moderator/);
     expect(await h.ctx.col.deviceBans.countDocuments()).toBe(0);
 
     const ban = await h.api
       .post('/v1/moderator/users/cheater/ban')
-      .set(h.as('mod'))
-      .set('X-Device-Id', 'device-mine')
+      .set(asMod)
       .set('Idempotency-Key', key())
       .send({ reason: 'Ban evasion', banDevices: true });
     expect(ban.status, JSON.stringify(ban.body)).toBe(200);
-    expect(ban.body.devices).toMatchObject({ devicesBanned: 1, accountsBanned: 1 });
-    expect((await h.ctx.col.users.findOne({ _id: 'cheaterAlt' }))!.status).toBe('banned');
-    expect((await h.ctx.col.users.findOne({ _id: 'mod2' }))!.status).toBe('active');
-    expect(await h.ctx.col.deviceBans.findOne({ _id: 'device-mine' })).toBeNull();
+    expect(ban.body.devices).toMatchObject({ devicesBanned: 1, accountsBanned: 2 });
+    const status = async (uid: string) => (await h.ctx.col.users.findOne({ _id: uid }))!.status;
+    expect(await status('cheater')).toBe('banned');
+    expect(await status('cheaterAlt2')).toBe('banned');
+    // Reached only through the moderator's phone: left alone.
+    expect(await status('cheaterAlt')).toBe('active');
+    expect(await status('mod2')).toBe('active');
+    expect(await h.ctx.col.deviceBans.countDocuments({ deviceKey: clean, open: true })).toBe(1);
+    expect(await h.ctx.col.deviceBans.countDocuments({ deviceKey: mine })).toBe(0);
+    // One audit row for the moderator's ban, so one ban counts against the hourly allowance.
+    expect(
+      await h.ctx.col.auditLogs.countDocuments({
+        action: 'moderator.user_ban',
+        targetId: 'cheater',
+      }),
+    ).toBe(1);
 
     const own = await h.api
-      .post('/v1/moderator/devices/device-mine/ban')
-      .set(h.as('mod'))
-      .set('X-Device-Id', 'device-mine')
+      .post(`/v1/moderator/devices/${mine}/ban`)
+      .set(asMod)
       .set('Idempotency-Key', key())
       .send({ reason: 'Oops' });
     expect(own.status).toBe(400);
+    const guarded = await h.api
+      .post(`/v1/moderator/devices/${shared}/ban`)
+      .set(asMod)
+      .set('Idempotency-Key', key())
+      .send({ reason: 'Shared phone' });
+    expect(guarded.status).toBe(403);
+    expect(guarded.body.error.code).toBe('target_protected');
+    // Moderators never unblock.
+    expect(
+      (await h.api.post(`/v1/moderator/devices/${clean}/unban`).set(asMod).send({})).status,
+    ).toBe(404);
   });
 
   it('lists and lifts the live bans hosts gave a user', async () => {

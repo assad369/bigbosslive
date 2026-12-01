@@ -70,7 +70,7 @@ describe('audit log list', () => {
       .post('/v1/admin/users/host/ban')
       .set(ADMIN())
       .send({ reason: 'spam spam', days: 7 });
-    expect(res.status).toBe(204);
+    expect(res.status).toBe(200);
 
     const { body } = await list({ action: 'user.ban' });
     expect(body.total).toBe(1);

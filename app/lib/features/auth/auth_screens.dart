@@ -8,10 +8,12 @@ import 'package:go_router/go_router.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/ban/ban_state.dart';
 import '../../core/config/env.dart';
 import '../../core/network/api_exception.dart';
 import '../../core/providers.dart';
 import '../../core/theme/bb_colors.dart';
+import '../../core/utils/format.dart';
 import '../../core/widgets/widgets.dart';
 
 class BrandMark extends StatelessWidget {
@@ -127,6 +129,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   Future<void> _run(Future<void> Function() action) async {
     setState(() => _busy = true);
     try {
+      if (await _deviceBlocked()) return;
       await action();
     } on GoogleSignInException catch (e) {
       if (e.code != GoogleSignInExceptionCode.canceled && mounted) {
@@ -138,6 +141,23 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (mounted) showError(context, e);
     } finally {
       if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  /// A blocked phone goes straight to the Banned screen instead of through a sign-in the
+  /// server would refuse. Fails open: the server still refuses at `/auth/session`.
+  Future<bool> _deviceBlocked() async {
+    try {
+      final status = await ref.read(accountRepo).deviceStatus();
+      if (!status.blocked) return false;
+      ref
+          .read(banProvider.notifier)
+          .set(
+            BanInfo(isDevice: true, reason: status.reason, until: status.until),
+          );
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -549,31 +569,37 @@ class BannedScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final err = ref.watch(sessionProvider).error;
-    final details = err is ApiException && err.details is Map<String, dynamic>
-        ? err.details! as Map<String, dynamic>
-        : const <String, dynamic>{};
-    final until = details['until'] is String
-        ? DateTime.tryParse(details['until'] as String)
-        : null;
+    final ban =
+        ref.watch(banProvider) ??
+        (err is ApiException
+            ? BanInfo.fromException(err)
+            : const BanInfo(isDevice: false));
+    final until = ban.until;
     return Scaffold(
       body: EmptyState(
-        icon: Icons.block_rounded,
-        title: err is ApiException && err.code == 'device_banned'
-            ? 'This device is banned'
+        icon: ban.isDevice ? Icons.phonelink_lock_rounded : Icons.block_rounded,
+        title: ban.isDevice
+            ? 'This device is blocked'
             : 'Your account is suspended',
         message: [
-          if (details['reason'] is String) 'Reason: ${details['reason']}',
+          if (ban.isDevice) 'No account can be used on this phone.',
+          if (ban.reason != null) 'Reason: ${ban.reason}',
           if (until != null)
-            'Until ${until.toLocal()}'
+            'Until ${Fmt.dateTime(until)}'
           else
-            'Contact support if you believe this is a mistake.',
+            'This lasts until it is lifted.',
+          'Contact support if you believe this is a mistake.',
         ].join('\n'),
         action: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextButton(
               onPressed: () => ref.read(sessionProvider.notifier).signOut(),
-              child: const Text('Sign out'),
+              child: Text(
+                ref.watch(firebaseUserProvider).value == null
+                    ? 'Back to sign in'
+                    : 'Sign out',
+              ),
             ),
           ],
         ),

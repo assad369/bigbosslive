@@ -13,6 +13,8 @@ import {
   toObjectId,
   uidParam,
 } from '../lib/http.js';
+import { DEVICE_KEY_PATTERN } from '../lib/device-identity.js';
+import { banActorOf } from '../modules/devices/device-ban.service.js';
 import { canModerateLive, canModerateUsers } from '../modules/moderation/authority.js';
 import {
   moderatorBanInput,
@@ -47,9 +49,13 @@ export function moderatorRoutes(ctx: Ctx): Router {
     payload?: unknown,
   ) => ctx.services.audit.record(req, action, { type, id }, payload);
   const actor = (req: Request): ModeratorActor => {
-    const me = currentUser(req);
-    return { uid: me.uid, adminRole: me.adminRole, deviceId: me.deviceId };
+    const me = banActorOf(req);
+    return { ...me, uid: currentUser(req).uid };
   };
+  const daysQuery = z.object({
+    days: z.union([z.literal('1'), z.literal('7'), z.literal('30')]).optional(),
+  });
+  const deviceParams = z.object({ deviceKey: z.string().regex(DEVICE_KEY_PATTERN) });
 
   r.get('/users', async (req, res) => {
     res.json(await svc.search(parseQuery(req, moderatorSearchQuery)));
@@ -66,14 +72,15 @@ export function moderatorRoutes(ctx: Ctx): Router {
     const me = actor(req);
     await svc.assertBanAllowance(me);
     const { result, replayed } = await svc.ban(me, uid, input, key);
-    if (!replayed) {
+    if (!replayed)
       await audit(req, 'moderator.user_ban', 'user', uid, {
         reason: input.reason,
         days: input.days,
         banDevices: input.banDevices,
+        cascadeId: result.devices?.cascadeId ?? null,
+        accountsBanned: result.devices?.accountsBanned ?? null,
+        devicesBanned: result.devices?.devicesBanned ?? null,
       });
-      if (result.devices) await audit(req, 'moderator.device_ban', 'user', uid, result.devices);
-    }
     res.json({ ...result, replayed, user: await svc.get(uid) });
   });
 
@@ -88,22 +95,47 @@ export function moderatorRoutes(ctx: Ctx): Router {
     res.json({ items: await svc.devices(actor(req), parseParams(req, uidParam).uid) });
   });
 
+  /** What ban-with-devices would do. `days` only shapes the result's wording. */
   r.get('/users/:uid/device-ban-preview', async (req, res) => {
-    res.json(await svc.previewUserDevices(actor(req), parseParams(req, uidParam).uid));
+    const { days } = parseQuery(req, daysQuery);
+    res.json(
+      await svc.previewUserDevices(
+        actor(req),
+        parseParams(req, uidParam).uid,
+        days ? Number(days) : null,
+      ),
+    );
   });
 
-  r.post('/devices/:deviceId/ban', async (req, res) => {
-    const { deviceId } = z
-      .object({ deviceId: z.string().trim().toLowerCase().min(6).max(128) })
-      .parse(req.params);
-    const { reason } = parseBody(req, z.object({ reason: z.string().trim().min(3).max(200) }));
+  r.get('/devices/:deviceKey/ban-preview', async (req, res) => {
+    const { deviceKey } = parseParams(req, deviceParams);
+    const { days } = parseQuery(req, daysQuery);
+    res.json(await svc.previewDevice(actor(req), deviceKey, days ? Number(days) : null));
+  });
+
+  /** Block a device and walk from it. Moderators never unblock: only staff, in the dashboard. */
+  r.post('/devices/:deviceKey/ban', async (req, res) => {
+    const { deviceKey } = parseParams(req, deviceParams);
+    const input = parseBody(
+      req,
+      z.object({
+        reason: z.string().trim().min(3).max(200),
+        days: moderatorBanInput.shape.days,
+      }),
+    );
     const key = idempotencyKey(req);
     const me = actor(req);
     await svc.assertBanAllowance(me);
-    const { result, replayed } = await svc.banDevice(me, deviceId, reason, key);
-    if (!replayed)
-      await audit(req, 'moderator.device_ban', 'device', deviceId, { reason, ...result });
-    res.json({ ...result, replayed });
+    const result = await svc.banDevice(me, deviceKey, input, key);
+    if (!result.replayed)
+      await audit(req, 'moderator.device_ban', 'device', deviceKey, {
+        reason: input.reason,
+        days: input.days,
+        cascadeId: result.cascadeId,
+        accountsBanned: result.accountsBanned,
+        devicesBanned: result.devicesBanned,
+      });
+    res.json(result);
   });
 
   r.get('/users/:uid/room-bans', async (req, res) => {

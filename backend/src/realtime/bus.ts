@@ -24,4 +24,16 @@ export class RealtimeBus {
   broadcast(namespace: string, event: string, payload: unknown): void {
     this.io?.of(namespace).emit(event, payload);
   }
+
+  /**
+   * Close every socket in a room, on every replica (the Redis adapter forwards it). Waits
+   * `afterMs` first so an event emitted just before still reaches the client.
+   */
+  disconnectRoom(namespace: string, room: string, afterMs = 250): void {
+    const io = this.io;
+    if (!io) return;
+    const close = () => io.of(namespace).in(room).disconnectSockets(true);
+    if (afterMs <= 0) return close();
+    setTimeout(close, afterMs).unref();
+  }
 }

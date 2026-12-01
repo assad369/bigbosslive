@@ -216,13 +216,7 @@ describe('account deletion', () => {
       { $set: { ban: { reason: 'spam', until: null, by: 'adm', at: h.clock.now() } } },
     );
     await h.user('friend');
-    await h.ctx.col.devices.insertOne({
-      userId: 'gone',
-      deviceId: 'dev-gone-1',
-      platform: 'android',
-      firstSeenAt: h.clock.now(),
-      lastSeenAt: h.clock.now(),
-    });
+    await h.link('gone', 'dev-gone-1');
     const conversation = new ObjectId();
     await h.ctx.col.conversations.insertOne({
       _id: conversation,

@@ -5,7 +5,9 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
+import '../ban/ban_state.dart';
 import '../config/env.dart';
+import '../device/device_identity.dart';
 import 'api_exception.dart';
 
 /// HTTP client for the BigBoss Live API.
@@ -15,11 +17,12 @@ import 'api_exception.dart';
 /// and maps every failure to an [ApiException].
 class ApiClient {
   ApiClient({
-    required this.deviceId,
+    required this.device,
     FirebaseAuth? auth,
     Dio? dio,
     this.retryDelay = const Duration(milliseconds: 600),
     this.onMaintenance,
+    this.onBanned,
   }) : _auth = auth ?? FirebaseAuth.instance,
        dio =
            dio ??
@@ -50,8 +53,7 @@ class ApiClient {
             );
           }
           if (token != null) options.headers['Authorization'] = 'Bearer $token';
-          options.headers['X-Device-Id'] = deviceId;
-          options.headers['X-Platform'] = Platform.isIOS ? 'ios' : 'android';
+          options.headers.addAll(device.headers);
           handler.next(options);
         },
         onError: (err, handler) async {
@@ -116,8 +118,15 @@ class ApiClient {
 
   final Dio dio;
   final FirebaseAuth _auth;
-  final String deviceId;
+
+  /// This phone's ids (`X-Device-Id`, `X-Device-Platform-Id`, `X-Platform`).
+  final DeviceIdentity device;
   final Duration retryDelay;
+
+  /// Called when the server refuses a request because the account is banned or this phone
+  /// is blocked (403 `account_banned` / `device_banned`), on any call: the router then shows
+  /// the Banned screen.
+  final void Function(ApiException ban)? onBanned;
 
   /// Called when the server turns a request away for maintenance (503 `maintenance`): the
   /// switch was flipped, or this account was taken off the list, while the app was open.
@@ -207,7 +216,11 @@ class ApiClient {
       final data = res.data;
       return data is Map<String, dynamic> ? data : const {};
     } catch (e) {
-      throw _map(e);
+      final error = _map(e);
+      if (error.status == 403 && BanInfo.isBanCode(error.code)) {
+        onBanned?.call(error);
+      }
+      throw error;
     }
   }
 

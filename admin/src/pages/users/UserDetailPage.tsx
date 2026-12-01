@@ -30,7 +30,7 @@ import {
   WalletOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
-import { ASSIGNABLE_SHORT_ID_PATTERN, vipTierLabel } from '@bigboss/shared';
+import { ASSIGNABLE_SHORT_ID_PATTERN, vipTierLabel, type AdminDevice } from '@bigboss/shared';
 import { get, send, useIntentKey } from '../../lib/api';
 import { ago, dateTime, diamonds, duration, num } from '../../lib/format';
 import {
@@ -45,6 +45,7 @@ import { ledgerReason } from '../../lib/ledger';
 import { LiveHistoryTable } from '../live/LivePage';
 import { AssignTierPackageModal, UserTierPackages } from '../../components/TierPackageAdmin';
 import { FormModal } from '../../components/FormModal';
+import { BanModal, DeviceActions, DeviceBanTag, DeviceCell } from '../../components/DeviceBans';
 import { useAuth } from '../../auth/useAuth';
 import { brand } from '../../theme';
 import type { AdminUser } from './UsersPage';
@@ -54,7 +55,7 @@ import { UserDecorations } from './UserDecorations';
 
 interface Detail {
   user: AdminUser & { bio: string };
-  devices: { deviceId: string; platform: string | null; firstSeenAt: string; lastSeenAt: string }[];
+  devices: AdminDevice[];
   agencyMember: { agencyId: string; periodDiamonds: number; periodLiveSeconds: number } | null;
   levelProgress: {
     level: number;
@@ -203,7 +204,7 @@ export function UserDetailPage() {
           showIcon
           style={{ marginBottom: 16 }}
           message={`Banned: ${user.ban.reason}`}
-          description={`By ${user.ban.by} on ${dateTime(user.ban.at)} · ${user.ban.until ? `until ${dateTime(user.ban.until)}` : 'permanent'}`}
+          description={`By ${user.ban.by} on ${dateTime(user.ban.at)} · ${user.ban.until ? `until ${dateTime(user.ban.until)}` : 'permanent'}${user.ban.source === 'device_cascade' ? ' · reached by a device walk (Device bans → Walks)' : user.ban.cascadeId ? ' · banned with devices' : ''}`}
         />
       )}
       {user.giftBlock && (
@@ -479,48 +480,31 @@ export function UserDetailPage() {
                   key: 'devices',
                   label: `Devices (${devices.length})`,
                   children: (
-                    <Table
+                    <Table<AdminDevice>
                       size="small"
-                      rowKey="deviceId"
+                      rowKey="deviceKey"
                       scroll={{ x: 'max-content' }}
                       dataSource={devices}
                       pagination={false}
                       columns={[
                         {
                           title: 'Device',
-                          dataIndex: 'deviceId',
-                          render: (d: string) => (
-                            <Typography.Text code copyable>
-                              {d}
-                            </Typography.Text>
-                          ),
+                          key: 'device',
+                          render: (_, d) => <DeviceCell device={d} />,
                         },
-                        { title: 'Platform', dataIndex: 'platform' },
+                        { title: 'Accounts', dataIndex: 'accountCount', render: num },
+                        {
+                          title: 'Status',
+                          key: 'ban',
+                          render: (_, d) => <DeviceBanTag ban={d.ban} />,
+                        },
                         { title: 'First seen', dataIndex: 'firstSeenAt', render: dateTime },
                         { title: 'Last seen', dataIndex: 'lastSeenAt', render: ago },
-                        ...(can('devices.ban')
-                          ? [
-                              {
-                                title: '',
-                                key: 'ban',
-                                render: (_: unknown, d: { deviceId: string }) => (
-                                  <ActionButton
-                                    danger
-                                    label="Ban device"
-                                    confirm="Ban this device and every account that used it?"
-                                    run={() =>
-                                      send('post', '/admin/devices/bans', {
-                                        deviceId: d.deviceId,
-                                        reason: `Banned from user ${user.shortId}`,
-                                        cascade: true,
-                                      })
-                                    }
-                                    invalidate={invalidate}
-                                  />
-                                ),
-                              },
-                            ]
-                          : []),
+                        {
+                          title: '',
+                          key: 'actions',
+                          render: (_, d) => <DeviceActions device={d} invalidate={invalidate} />,
+                        },
                       ]}
                     />
                   ),
@@ -531,38 +515,12 @@ export function UserDetailPage() {
         </Col>
       </Row>
 
-      <FormModal<{ reason: string; days: number | null }>
+      <BanModal
+        uid={uid}
         open={modal === 'ban'}
-        title="Ban user"
         onClose={() => setModal(null)}
-        okText="Ban"
-        initialValues={{ days: 7 }}
         invalidate={invalidate}
-        submit={(v) => send('post', `/admin/users/${uid}/ban`, v)}
-      >
-        {() => (
-          <>
-            <Form.Item
-              name="reason"
-              label="Reason (shown to the user)"
-              rules={[{ required: true, min: 3 }]}
-            >
-              <Input.TextArea rows={3} maxLength={300} showCount />
-            </Form.Item>
-            <Form.Item name="days" label="Duration">
-              <Select
-                options={[
-                  { value: 1, label: '1 day' },
-                  { value: 7, label: '7 days' },
-                  { value: 30, label: '30 days' },
-                  { value: 365, label: '1 year' },
-                  { value: null, label: 'Permanent' },
-                ]}
-              />
-            </Form.Item>
-          </>
-        )}
-      </FormModal>
+      />
 
       <FormModal<{ reason: string }>
         open={modal === 'giftBlock'}

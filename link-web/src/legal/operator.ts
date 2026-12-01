@@ -42,7 +42,7 @@ export const OPERATOR: Operator = {
   childSafetyEmail: CONTACT_EMAIL,
   governingLaw: 'the laws of Bangladesh',
   financialRetention: '6 years',
-  effectiveDate: '22 November 2026',
+  effectiveDate: '1 December 2026',
 };
 
 /** "Bigboss Live (<address>, Bangladesh)", or "Bigboss Live, based in Bangladesh" without one. */

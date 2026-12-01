@@ -16,12 +16,21 @@ export interface JobPayloads {
   'games.purchase': { rechargeId: string };
   /** After account deletion: remove the sign-in identity and the user's uploads (retried). */
   'users.erase': { uid: string };
+  /** Carry on a device walk that ran past its time budget (`DeviceBanService`). */
+  'devices.cascade_continue': { cascadeId: string };
+  /** A banned account signed in on a phone that isn't blocked: walk from that phone. */
+  'devices.auto_cascade': { uid: string; deviceKey: string };
 }
 export type JobName = keyof JobPayloads;
 export type JobHandlers = { [K in JobName]: (data: JobPayloads[K]) => Promise<void> };
 
+export interface EnqueueOptions {
+  /** Dedupe: a job with this id that is waiting, running or finished within the hour is not added again. */
+  jobId?: string;
+}
+
 export interface JobQueue {
-  enqueue<K extends JobName>(name: K, data: JobPayloads[K]): Promise<void>;
+  enqueue<K extends JobName>(name: K, data: JobPayloads[K], opts?: EnqueueOptions): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -47,8 +56,12 @@ export class BullJobQueue implements JobQueue {
     });
   }
 
-  async enqueue<K extends JobName>(name: K, data: JobPayloads[K]): Promise<void> {
-    await this.queue.add(name, data);
+  async enqueue<K extends JobName>(
+    name: K,
+    data: JobPayloads[K],
+    opts: EnqueueOptions = {},
+  ): Promise<void> {
+    await this.queue.add(name, data, opts.jobId ? { jobId: opts.jobId } : {});
   }
 
   startWorker(handlers: JobHandlers): void {
@@ -80,6 +93,7 @@ export class BullJobQueue implements JobQueue {
 export class InlineJobQueue implements JobQueue {
   private handlers: JobHandlers | null = null;
   private pending: Promise<void>[] = [];
+  private ids = new Set<string>();
 
   constructor(private readonly log: Logger) {}
 
@@ -87,12 +101,22 @@ export class InlineJobQueue implements JobQueue {
     this.handlers = handlers;
   }
 
-  async enqueue<K extends JobName>(name: K, data: JobPayloads[K]): Promise<void> {
+  async enqueue<K extends JobName>(
+    name: K,
+    data: JobPayloads[K],
+    opts: EnqueueOptions = {},
+  ): Promise<void> {
     const handler = this.handlers?.[name] as ((d: JobPayloads[K]) => Promise<void>) | undefined;
     if (!handler) return;
+    const id = opts.jobId;
+    if (id) {
+      if (this.ids.has(id)) return;
+      this.ids.add(id);
+    }
     const p = Promise.resolve()
       .then(() => handler(data))
-      .catch((err: unknown) => this.log.error({ err, job: name }, 'inline job failed'));
+      .catch((err: unknown) => this.log.error({ err, job: name }, 'inline job failed'))
+      .finally(() => id && this.ids.delete(id));
     this.pending.push(p);
   }
 

@@ -1551,6 +1551,38 @@ export class LiveService {
     return rows.length;
   }
 
+  /**
+   * A banned account leaves every live it watches or sits in: off its seat, off the room's
+   * admins, its presence dropped and its LiveKit connection closed. No room ban is written:
+   * the account ban already keeps it out of `/join`. Its own live is ended separately.
+   */
+  async evictEverywhere(uid: string): Promise<number> {
+    const [present, seated] = await Promise.all([
+      this.ctx.col.roomPresence.distinct('roomId', { identity: uid }),
+      this.ctx.col.liveRooms.distinct('_id', {
+        status: 'live',
+        hostId: { $ne: uid },
+        $or: [{ 'seats.userId': uid }, { moderatorIds: uid }],
+      }),
+    ]);
+    const ids = new Map([...present, ...seated].map((id) => [String(id), id]));
+    let evicted = 0;
+    for (const roomId of ids.values()) {
+      const room = await this.ctx.col.liveRooms.findOne({ _id: roomId });
+      await this.ctx.col.roomPresence.deleteMany({ roomId, identity: uid });
+      if (!room || room.status !== 'live' || room.hostId === uid) continue;
+      if (room.moderatorIds.includes(uid)) {
+        await this.ctx.col.liveRooms.updateOne({ _id: room._id }, { $pull: { moderatorIds: uid } });
+        await this.broadcastSystem(room, { kind: 'moderator', uid, enabled: false });
+      }
+      await this.vacateSeatOf(room, uid).catch(() => false);
+      await this.ctx.livekit.removeParticipant(room.livekitRoom, uid).catch(() => undefined);
+      await this.syncViewerCount(room._id).catch(() => undefined);
+      evicted++;
+    }
+    return evicted;
+  }
+
   /** A platform moderator (or staff) ends someone's live from the app. */
   async endByModerator(roomId: ObjectId, actorUid: string): Promise<LiveRoomDoc> {
     const room = await this.getLive(roomId);

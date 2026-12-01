@@ -27,6 +27,7 @@ import '../../features/store/store_screens.dart';
 import '../../features/store/tier_packages_screen.dart';
 import '../../features/wallet/wallet_screens.dart';
 import '../../models/models.dart';
+import '../ban/ban_state.dart';
 import '../network/api_exception.dart';
 import '../providers.dart';
 import '../vip_tier.dart';
@@ -35,6 +36,7 @@ import '../vip_tier.dart';
 class _RouterRefresh extends ChangeNotifier {
   _RouterRefresh(Ref ref) {
     ref.listen(sessionProvider, (_, _) => notifyListeners());
+    ref.listen(banProvider, (_, _) => notifyListeners());
     ref.listen(appConfigProvider, (_, _) => notifyListeners());
     ref.listen(_buildNumberProvider, (_, _) => notifyListeners());
   }
@@ -65,6 +67,7 @@ String? redirectFor({
   required AsyncValue<MeUser?> session,
   required int build,
   required bool isIOS,
+  BanInfo? ban,
 }) {
   if (_booting(config) || _booting(session)) {
     return location == '/splash' ? null : '/splash';
@@ -90,8 +93,9 @@ String? redirectFor({
     if (build > 0 && build < minBuild) return '/update';
   }
 
-  if (err is ApiException &&
-      (err.code == 'account_banned' || err.code == 'device_banned')) {
+  // Banned account or blocked phone: from any request, the socket, or the check before
+  // sign-in. Signing out clears it.
+  if (ban != null || (err is ApiException && BanInfo.isBanCode(err.code))) {
     return '/banned';
   }
   if (err != null && !session.hasValue) {
@@ -134,6 +138,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       session: ref.read(sessionProvider),
       build: ref.read(_buildNumberProvider).value ?? 0,
       isIOS: Platform.isIOS,
+      ban: ref.read(banProvider),
     ),
     routes: [
       GoRoute(path: '/splash', builder: (_, _) => const SplashScreen()),

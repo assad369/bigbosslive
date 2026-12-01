@@ -48,6 +48,7 @@ import {
   type YtVideo,
 } from '../../src/infra/youtube.js';
 import { InlineJobQueue } from '../../src/jobs/queue.js';
+import { deviceKeysOf } from '../../src/lib/device-identity.js';
 import { jobHandlers } from '../../src/jobs/scheduler.js';
 import { createLogger } from '../../src/lib/logger.js';
 import type { Clock } from '../../src/lib/time.js';
@@ -418,6 +419,15 @@ export interface Harness {
   client: MongoClient;
   /** Insert a user directly (bypassing the API) with optional overrides. */
   user(uid: string, overrides?: DeepPartial<UserDoc>): Promise<UserDoc>;
+  /**
+   * Record that `uid` signed in on the phone with this install id (and platform id), as
+   * `/auth/session` would. Returns the device key.
+   */
+  link(
+    uid: string,
+    installId: string,
+    opts?: { platformId?: string; platform?: string },
+  ): Promise<string>;
   as(uid: string, role?: AdminRole): { Authorization: string };
   close(): Promise<void>;
 }
@@ -540,6 +550,12 @@ export async function createHarness(): Promise<Harness> {
     jobs,
     client,
     user,
+    async link(uid, installId, opts = {}) {
+      const device = deviceKeysOf({ installId, platform: 'android', ...opts });
+      if (!device.deviceKey) throw new Error(`unusable test device id ${installId}`);
+      await ctx.services.devices.record(uid, device, 'session', { model: 'Test Phone' });
+      return device.deviceKey;
+    },
     as: (uid, role) => ({ Authorization: `Bearer ${tokenFor(uid, role)}` }),
     async close() {
       await jobs.drain();

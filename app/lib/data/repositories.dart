@@ -12,12 +12,29 @@ class AccountRepository {
   AccountRepository(this._api);
   final ApiClient _api;
 
+  /// After every sign-in and app launch. Carries the phone's model and versions (display
+  /// only) for the moderators' device list.
   Future<MeUser> session({String? displayName}) async {
+    final device = _api.device.details;
     final j = await _api.post(
       '/auth/session',
-      body: {'displayName': ?displayName},
+      body: {
+        'displayName': ?displayName,
+        if (device.isNotEmpty) 'device': device,
+      },
     );
     return MeUser.fromJson(j.obj('user'));
+  }
+
+  /// Whether this phone is blocked, asked before sign-in. Anonymous.
+  Future<({bool blocked, String? reason, DateTime? until})>
+  deviceStatus() async {
+    final j = await _api.post('/auth/device-status');
+    return (
+      blocked: j.flag('blocked'),
+      reason: j.strOrNull('reason'),
+      until: j.date('until'),
+    );
   }
 
   Future<MeUser> me() async =>
@@ -839,9 +856,11 @@ class ModerationRepository {
     (await _api.get('/moderator/users/$uid')).obj('user'),
   );
 
-  /// [days] is 1, 7 or 30; null bans until lifted. Keep one [idempotencyKey] per ban the
-  /// moderator means, so a retry after a timeout never bans (or cascades) twice.
-  Future<({ModeratedUser user, DeviceBanResult? devices})> ban(
+  /// [days] is 1, 7 or 30; null bans until lifted. With [banDevices], every phone the
+  /// account used is blocked and the walk goes on to the accounts on them. Keep one
+  /// [idempotencyKey] per ban the moderator means, so a retry after a timeout never bans (or
+  /// walks) twice.
+  Future<({ModeratedUser user, DeviceBanSummary? devices, bool replayed})> ban(
     String uid, {
     required String reason,
     int? days,
@@ -857,9 +876,10 @@ class ModerationRepository {
     return (
       user: ModeratedUser.fromJson(j.obj('user')),
       devices: switch (j.objOrNull('devices')) {
-        final d? => DeviceBanResult.fromJson(d),
+        final d? => DeviceBanSummary.fromJson(d),
         null => null,
       },
+      replayed: j.flag('replayed'),
     );
   }
 
@@ -871,19 +891,36 @@ class ModerationRepository {
       (await _api.get('/moderator/users/$uid/devices'))
           .list('items', ModeratedDevice.fromJson);
 
-  Future<DeviceBanPreview> deviceBanPreview(String uid) async =>
-      DeviceBanPreview.fromJson(
-        await _api.get('/moderator/users/$uid/device-ban-preview'),
+  /// What banning [uid] with its devices would do. Writes nothing.
+  Future<DeviceBanSummary> deviceBanPreview(String uid, {int? days}) async =>
+      DeviceBanSummary.fromJson(
+        await _api.get(
+          '/moderator/users/$uid/device-ban-preview',
+          query: {'days': days},
+        ),
       );
 
-  Future<DeviceBanResult> banDevice(
-    String deviceId, {
+  /// What blocking one device would do. Writes nothing.
+  Future<DeviceBanSummary> blockDevicePreview(
+    String deviceKey, {
+    int? days,
+  }) async => DeviceBanSummary.fromJson(
+    await _api.get(
+      '/moderator/devices/$deviceKey/ban-preview',
+      query: {'days': days},
+    ),
+  );
+
+  /// Block one device and walk from it. Moderators never unblock: staff do, in the dashboard.
+  Future<DeviceBanSummary> banDevice(
+    String deviceKey, {
     required String reason,
+    int? days,
     required String idempotencyKey,
-  }) async => DeviceBanResult.fromJson(
+  }) async => DeviceBanSummary.fromJson(
     await _api.post(
-      '/moderator/devices/${Uri.encodeComponent(deviceId)}/ban',
-      body: {'reason': reason},
+      '/moderator/devices/$deviceKey/ban',
+      body: {'reason': reason, 'days': days},
       idempotent: true,
       idempotencyKey: idempotencyKey,
     ),

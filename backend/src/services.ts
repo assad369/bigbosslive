@@ -6,6 +6,9 @@ import { BannersService } from './modules/banners/banners.service.js';
 import { ChatService } from './modules/chat/chat.service.js';
 import { CoinBagsService } from './modules/coin-bags/coin-bags.service.js';
 import { ConfigService } from './modules/config/config.service.js';
+import { DeviceBanService } from './modules/devices/device-ban.service.js';
+import { DeviceRegistryService } from './modules/devices/device-registry.service.js';
+import { DeviceViewsService } from './modules/devices/device-views.service.js';
 import { FeedService } from './modules/feed/feed.service.js';
 import { FollowsService } from './modules/follows/follows.service.js';
 import { GameWalletService } from './modules/games/game-wallet.service.js';
@@ -41,6 +44,9 @@ export interface Services {
   coinBags: CoinBagsService;
   config: ConfigService;
   deletionRequests: DeletionRequestsService;
+  deviceBans: DeviceBanService;
+  devices: DeviceRegistryService;
+  deviceViews: DeviceViewsService;
   feed: FeedService;
   follows: FollowsService;
   games: GamesService;
@@ -82,6 +88,9 @@ export function createServices(ctx: Ctx): Services {
     coinBags: new CoinBagsService(ctx),
     config: new ConfigService(ctx),
     deletionRequests: new DeletionRequestsService(ctx),
+    deviceBans: new DeviceBanService(ctx),
+    devices: new DeviceRegistryService(ctx),
+    deviceViews: new DeviceViewsService(ctx),
     feed: new FeedService(ctx),
     follows: new FollowsService(ctx),
     games: new GamesService(ctx),

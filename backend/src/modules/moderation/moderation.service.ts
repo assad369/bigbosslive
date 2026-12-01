@@ -18,11 +18,7 @@ export const reportInput = z.object({
   details: z.string().trim().max(1000).default(''),
 });
 
-const DEVICE_CACHE_TTL_MS = 60_000;
-
 export class ModerationService {
-  private deviceCache = new Map<string, { banned: boolean; at: number }>();
-
   constructor(private readonly ctx: Ctx) {}
 
   /** Mask profanity; returns the cleaned text. Never throws. */
@@ -55,70 +51,6 @@ export class ModerationService {
       );
     }
     return res.text;
-  }
-
-  // ── Device bans ────────────────────────────────────────────────────────────
-
-  async isDeviceBanned(deviceId: string): Promise<boolean> {
-    const hit = this.deviceCache.get(deviceId);
-    if (hit && Date.now() - hit.at < DEVICE_CACHE_TTL_MS) return hit.banned;
-    const banned =
-      (await this.ctx.col.deviceBans.countDocuments({ _id: deviceId }, { limit: 1 })) > 0;
-    this.deviceCache.set(deviceId, { banned, at: Date.now() });
-    return banned;
-  }
-
-  /** Ban a device and (optionally) every account that has used it. */
-  async banDevice(
-    deviceId: string,
-    opts: { reason: string; by: string; cascade: boolean },
-  ): Promise<{ bannedUsers: number }> {
-    try {
-      await this.ctx.col.deviceBans.insertOne({
-        _id: deviceId,
-        reason: opts.reason,
-        by: opts.by,
-        createdAt: this.ctx.clock.now(),
-      });
-    } catch (err) {
-      if (!isDuplicateKeyError(err)) throw err;
-    }
-    this.deviceCache.delete(deviceId);
-    let bannedUsers = 0;
-    if (opts.cascade) {
-      const users = await this.ctx.col.devices.distinct('userId', { deviceId });
-      for (const uid of users) {
-        await this.ctx.services.users
-          .ban(uid, { reason: `Device ban: ${opts.reason}`, until: null, by: opts.by })
-          .then(() => bannedUsers++)
-          .catch((err: unknown) => this.ctx.log.warn({ err, uid }, 'cascade ban failed'));
-      }
-    }
-    return { bannedUsers };
-  }
-
-  async unbanDevice(deviceId: string): Promise<void> {
-    const res = await this.ctx.col.deviceBans.deleteOne({ _id: deviceId });
-    if (!res.deletedCount) throw notFound('Device ban');
-    this.deviceCache.delete(deviceId);
-  }
-
-  async devicesForUser(uid: string) {
-    return this.ctx.col.devices.find({ userId: uid }).sort({ lastSeenAt: -1 }).limit(50).toArray();
-  }
-
-  async usersForDevice(deviceId: string) {
-    const rows = await this.ctx.col.devices
-      .find({ deviceId })
-      .sort({ lastSeenAt: -1 })
-      .limit(200)
-      .toArray();
-    const briefs = await this.ctx.services.users.briefs(rows.map((r) => r.userId));
-    return rows.map((r) => ({
-      user: briefs.get(r.userId) ?? null,
-      lastSeenAt: r.lastSeenAt,
-      platform: r.platform,
-    }));
   }
 
   // ── Reports ─────────────────────────────────────────────────────────────────

@@ -28,10 +28,14 @@ afterAll(async () => {
   await h.close();
 });
 
-function open(uid: string | null, namespace = ''): Promise<Socket> {
+function open(
+  uid: string | null,
+  namespace = '',
+  device: Record<string, string> = {},
+): Promise<Socket> {
   return new Promise((resolve, reject) => {
     const s = connect(`${url}${namespace}`, {
-      auth: uid ? { token: tokenFor(uid) } : {},
+      auth: uid ? { token: tokenFor(uid), ...device } : {},
       transports: ['websocket'],
       reconnection: false,
     });
@@ -99,6 +103,36 @@ describe('socket.io', () => {
     );
     const res = await h.api.post('/v1/live').set(h.as('bo')).send({ title: 'Going live' });
     expect((await upserted).id).toBe(res.body.room.id);
+  });
+
+  it('tells a banned account, closes its sockets, and refuses it after', async () => {
+    await h.user('cy');
+    const s = await open('cy');
+    const told = new Promise<unknown>((resolve) => s.on(SOCKET.app.accountBanned, resolve));
+    const closed = new Promise<void>((resolve) => s.on('disconnect', () => resolve()));
+    await h.ctx.services.users.ban('cy', { reason: 'Spam', until: null, by: 'admin' });
+    expect(await told).toEqual({ reason: 'Spam', until: null, scope: 'account' });
+    await closed;
+    await expect(open('cy')).rejects.toThrow(/account_banned/);
+  });
+
+  it('cuts off every socket on a blocked phone and refuses it after', async () => {
+    await h.user('dee');
+    await h.user('eve', { adminRole: 'admin' });
+    await h.user('fay');
+    const key = await h.link('fay', 'phone-sock-1');
+    const onPhone = { deviceId: 'phone-sock-1', platform: 'android' };
+    // Another account on the same phone, not linked yet: reached through the device room.
+    const s = await open('dee', '', onPhone);
+    const told = new Promise<unknown>((resolve) => s.on(SOCKET.app.accountBanned, resolve));
+    const res = await h.api
+      .post(`/v1/admin/devices/${key}/ban`)
+      .set(h.as('eve', 'admin'))
+      .send({ reason: 'Fraud phone', days: null });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(await told).toMatchObject({ reason: 'Fraud phone', scope: 'device' });
+    await expect(open('dee', '', onPhone)).rejects.toThrow(/device_banned/);
+    await expect(open('dee')).resolves.toBeTruthy();
   });
 
   it('turns away users not on the maintenance list while maintenance is on', async () => {

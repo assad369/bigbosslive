@@ -24,6 +24,8 @@ export function jobHandlers(ctx: Ctx): JobHandlers {
     },
     'games.purchase': ({ rechargeId }) => ctx.services.games.reportPurchase(rechargeId),
     'users.erase': ({ uid }) => ctx.services.users.eraseExternal(uid),
+    'devices.cascade_continue': ({ cascadeId }) => ctx.services.deviceBans.continueWalk(cascadeId),
+    'devices.auto_cascade': (job) => ctx.services.deviceBans.runAutoCascade(job),
   };
 }
 
@@ -38,6 +40,8 @@ export const TICKS: { name: string; everyMs: number; run: (ctx: Ctx) => Promise<
   // Songs that ended while every player was hidden; deadlines are `youtube.current.endsAt`.
   { name: 'youtube.sweep', everyMs: 2_000, run: (ctx) => ctx.services.youtube.sweep() },
   { name: 'live.sweep', everyMs: 30_000, run: (ctx) => ctx.services.live.sweepStale() },
+  // Timed account and device bans that ran out, and device walks whose worker went away.
+  { name: 'devices.sweep', everyMs: 60_000, run: (ctx) => ctx.services.deviceBans.sweep() },
   // Agency hosts' cameras, read from the SFU (`live.agencyCameraOffEndSec`).
   { name: 'live.camera', everyMs: 15_000, run: (ctx) => ctx.services.live.sweepCameraOff() },
   // Expired tier packages come off first, so decorations worn through that tier follow.

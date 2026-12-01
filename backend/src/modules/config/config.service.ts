@@ -127,6 +127,30 @@ export const CONFIG_SCHEMAS = {
     banRateLimitPerHour: z.number().int().min(1).max(500).default(30),
   }),
   /**
+   * Device walks ("ban with devices", device blocks, automatic walks): how far one may reach.
+   * Private. A walk that hits a limit stops as `truncated` and staff can resume it.
+   */
+  deviceBans: z.object({
+    /** Accounts one run may examine. */
+    maxUsers: z.number().int().min(1).max(20_000).default(2000),
+    /** Devices one run may examine. */
+    maxDevices: z.number().int().min(1).max(5000).default(500),
+    /** Device hops from where the walk started. */
+    maxDepth: z.number().int().min(1).max(10).default(4),
+    /** Newest neighbours followed per account or device (a shared phone can have hundreds). */
+    fanout: z.number().int().min(1).max(1000).default(200),
+    /**
+     * How long a ban request may walk before the rest continues in the background (ms). 0
+     * hands off after the first batch.
+     */
+    inlineBudgetMs: z.number().int().min(0).max(60_000).default(5000),
+    /**
+     * When a banned account signs in on a phone that isn't blocked, block that phone and ban
+     * the other accounts on it (never when staff or a platform moderator uses it: flagged).
+     */
+    autoCascade: z.boolean().default(true),
+  }),
+  /**
    * AsadSoft games rules (`features.gamesEnabled` is the master switch). Only
    * `liveRoomEnabled` reaches the app, as the `gamesInLive` feature of `/config/app`.
    */
