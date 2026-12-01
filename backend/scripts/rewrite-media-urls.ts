@@ -74,6 +74,9 @@ interface Stat {
   skipped?: boolean;
 }
 
+/** Storage settings are re-read within 30 s (StorageSettingsService), so nothing to signal. */
+async function onStorageChanged(): Promise<void> {}
+
 async function run(apply: boolean, current: boolean): Promise<void> {
   const uri = process.env.MONGODB_URI;
   if (!uri) throw new Error('MONGODB_URI is required');
@@ -88,6 +91,7 @@ async function run(apply: boolean, current: boolean): Promise<void> {
       .sort();
     const total = { docs: 0, urls: 0, applied: 0, unmapped: 0 };
     let writes = 0;
+    let storageChanged = false;
     for (const name of names) {
       if (current && HISTORY.test(name)) continue;
       const c = db.collection(name);
@@ -98,6 +102,8 @@ async function run(apply: boolean, current: boolean): Promise<void> {
         const filter: Record<string, unknown> = { _id: doc._id };
         const set: Record<string, string> = {};
         for (const [p, v] of r2Strings(doc)) {
+          // Earlier bases stay accepted as our own media: keep them, and add the new one below.
+          if (p === 'knownPublicBases' || p.startsWith('knownPublicBases.')) continue;
           for (const h of new Set(v.match(HOST_RX) ?? [])) stat.hosts[h] = (stat.hosts[h] ?? 0) + 1;
           const field = p.replace(/\.\d+(?=\.|$)/g, '.N');
           stat.fields[field] = (stat.fields[field] ?? 0) + 1;
@@ -114,7 +120,15 @@ async function run(apply: boolean, current: boolean): Promise<void> {
         stat.docs++;
         stat.urls += n;
         if (apply && writable) {
-          const r = await c.updateOne(filter, { $set: set });
+          const newBases = Object.entries(set)
+            .filter(([k]) => k.endsWith('publicBaseUrl'))
+            .map(([, v]) => v);
+          const update: Record<string, unknown> = { $set: set };
+          if (newBases.length > 0 && Array.isArray(doc.knownPublicBases)) {
+            update.$addToSet = { knownPublicBases: { $each: newBases } };
+            storageChanged = true;
+          }
+          const r = await c.updateOne(filter, update);
           if (r.modifiedCount === 1) stat.applied++;
           if (++writes % PAUSE_EVERY === 0) await new Promise((res) => setTimeout(res, PAUSE_MS));
         }
@@ -128,7 +142,8 @@ async function run(apply: boolean, current: boolean): Promise<void> {
         total.unmapped += stat.unmapped;
       }
     }
-    console.log(JSON.stringify({ done: true, apply, current, ...total }));
+    if (storageChanged) await onStorageChanged();
+    console.log(JSON.stringify({ done: true, apply, current, storageChanged, ...total }));
   } finally {
     await client.close();
   }
