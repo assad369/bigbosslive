@@ -5,6 +5,7 @@ import type { Ctx } from '../../context.js';
 import type { ConversationDoc, MessageDoc } from '../../db/schema.js';
 import { badRequest, forbidden, isDuplicateKeyError, notFound } from '../../lib/errors.js';
 import { afterCursor, encodeCursor } from '../../lib/http.js';
+import type { AuthUser } from '../../middleware/auth.js';
 
 export const sendMessageInput = z
   .object({
@@ -85,19 +86,26 @@ export class ChatService {
     return res!;
   }
 
-  async send(senderId: string, input: z.infer<typeof sendMessageInput>): Promise<ChatMessage> {
+  async send(actor: AuthUser, input: z.infer<typeof sendMessageInput>): Promise<ChatMessage> {
+    const senderId = actor.uid;
     if (await this.ctx.services.users.isBlockedEitherWay(senderId, input.toUserId))
       throw forbidden('You cannot message this user');
+    // Phone numbers as the admin allows (`moderation.phoneNumbers*`); links and messenger
+    // handles stay blocked.
+    const phones = this.ctx.services.moderation.phonePolicy('inbox', actor);
     const text = input.text
-      ? // Inbox messages may carry phone numbers; links and messenger handles stay blocked.
-        await this.ctx.services.moderation.assertClean(input.text, 'message', {
-          allowNumbers: true,
-        })
+      ? await this.ctx.services.moderation.assertClean(input.text, 'message', { phones })
       : null;
     const messageId = new ObjectId();
     const ref = { type: 'message', messageId: String(messageId) } as const;
     if (input.text)
-      await this.ctx.services.sightguard.assertText('private_chat', input.text, senderId, ref);
+      await this.ctx.services.sightguard.assertText(
+        'private_chat',
+        input.text,
+        senderId,
+        ref,
+        phones,
+      );
     if (
       input.mediaUrl &&
       !(await this.ctx.storage.isOwnUpload(input.mediaUrl, CHAT_MEDIA_FOLDER, senderId))

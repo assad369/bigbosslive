@@ -221,7 +221,7 @@ export function liveRoutes(ctx: Ctx): Router {
     const body = req.body as Record<string, unknown> | undefined;
     if (body && body.type === undefined) body.type = 'text';
     const input = parseBody(req, liveChatInput);
-    res.status(201).json({ message: await live.chat(rid(req), currentUser(req).uid, input) });
+    res.status(201).json({ message: await live.chat(rid(req), currentUser(req), input) });
   });
 
   r.delete('/:id/chat/:messageId', async (req, res) => {

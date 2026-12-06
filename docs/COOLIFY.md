@@ -347,13 +347,17 @@ or be redeployed, without users noticing.
 | `backend/Dockerfile` | main API app (jobs on, not in the edge pool) | Engine 2 |
 | `docker-compose.coolify.node.yml` | `api-a` + `api-b`, one resource per node server | Engines 3 and 4 |
 | `docker-compose.coolify.edge.yml` | `edge-lb`, domain `https://bigbossapi.asadsoft.cloud:8080` | Engine 1 |
+| `docker-compose.coolify.redis-forward.yml` | `redis-forward`, Redis on `10.90.0.2:16379` for the replicas | Engine 2 |
 
 - **Private network:** the engines already share the WireGuard mesh `wg0` = `10.90.0.<engine
   number>` (set up for bdlive_pro with its `wg-setup.sh`). `wg show wg0` on any server lists the
   peers. Replicas publish only on that address; BigBoss uses ports 4501/4502 and the edge stats
   port 8474 (the siblings own 4001–4401 and 8404–8464).
-- **Redis** stays on Engine 2. Replicas reach its public port on the WireGuard address
-  (`redis://default:PASSWORD@10.90.0.2:6385/0`), never on the public IP.
+- **Redis** stays on Engine 2, with no public port. The main app uses its internal URL
+  (`redis://default:PASSWORD@<database uuid>:6379/0`). The replicas reach it through
+  `redis-forward` (`docker-compose.coolify.redis-forward.yml`, a socat relay on Engine 2 bound to
+  `10.90.0.2:16379` only): `redis://default:PASSWORD@10.90.0.2:16379/0`. Keep the forwarder on
+  auto deploy off; redeploying it drops every replica's Redis connection for a moment.
 - **Node stacks:** no domains. Environment: `infra/coolify/.env.coolify.node.example`. Every API
   variable must equal the main app's. The compose file fixes `NODE_ENV=production`,
   `TRUST_PROXY=2` (Traefik and edge-lb), `JOBS_ENABLED=false` and `INSTANCE_ID=<NODE_NAME>-a|b`.

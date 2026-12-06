@@ -442,17 +442,24 @@ class _AvatarFallback extends StatelessWidget {
     color: BBColors.espresso,
     child: Center(
       child: LayoutBuilder(
-        builder: (_, box) => ListenableBuilder(
-          listenable: c.speakers,
-          child: BBAvatar.user(
-            user,
-            size: compact ? (box.biggest.shortestSide * 0.5).clamp(28, 72) : 96,
-          ),
-          // Camera off: the avatar itself pulses while they talk.
-          builder: (_, avatar) => wave
-              ? SpeakingWave(active: c.isSpeaking(user.id), child: avatar!)
-              : SpeakingGlow(active: c.isSpeaking(user.id), child: avatar!),
-        ),
+        builder: (_, box) {
+          final size = compact
+              ? (box.biggest.shortestSide * 0.62).clamp(36.0, 88.0)
+              : 96.0;
+          return ListenableBuilder(
+            listenable: c.speakers,
+            child: BBAvatar.user(
+              user,
+              size: size,
+              // A stage tile's picture gets a larger badge; the solo host keeps the default.
+              badgeSize: compact ? size * 0.42 : null,
+            ),
+            // Camera off: the avatar itself pulses while they talk.
+            builder: (_, avatar) => wave
+                ? SpeakingWave(active: c.isSpeaking(user.id), child: avatar!)
+                : SpeakingGlow(active: c.isSpeaking(user.id), child: avatar!),
+          );
+        },
       ),
     ),
   );
@@ -602,7 +609,7 @@ class StageNamePlate extends StatelessWidget {
       builder: (context, box) {
         // Sized from the plate itself, so 2 to 13 guests and the PK strip all read well.
         final w = box.maxWidth.isFinite ? box.maxWidth : (compact ? 64 : 160);
-        final avatar = (w * 0.2).clamp(16.0, 28.0);
+        final avatar = (w * 0.28).clamp(22.0, 36.0);
         final font = (w * 0.075).clamp(8.5, 12.0);
         final showAvatar = w >= avatarMinWidth;
         return Padding(
@@ -611,11 +618,12 @@ class StageNamePlate extends StatelessWidget {
             children: [
               if (showAvatar) ...[
                 // Frames are left off at this size: they would cover the name. The tier
-                // badge shows only from 28 up (`AvatarBadgeSlot.minAvatarSize`).
+                // badge is sized here, so it shows on every tile, small ones too.
                 BBAvatar(
                   url: user.avatarUrl,
                   name: user.displayName,
                   badge: user.badge,
+                  badgeSize: (avatar * 0.5).clamp(12.0, 18.0),
                   ring: isHost,
                   size: avatar,
                 ),

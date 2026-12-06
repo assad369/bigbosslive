@@ -28,6 +28,7 @@ import {
   type StorageSettingsInput,
   type StorageSettingsView,
 } from '@bigboss/shared';
+import { PHONE_EXEMPT_ROLES, type PhoneExemptRole } from '@bigboss/shared';
 import { ApiError, get, send } from '../../lib/api';
 import { ago } from '../../lib/format';
 import { ActionButton, PageHeader, UserCell, type Brief } from '../../components/common';
@@ -63,6 +64,10 @@ const LABELS: Record<string, string> = {
   leadInSec: 'PK countdown before each round (s)',
   pauseTimeoutSec: 'PK ends if no next round within (s)',
   blockContactInfo: 'Block phone numbers / links in user text',
+  phoneNumbersInboxEnabled: 'Allow phone numbers in private messages',
+  phoneNumbersLiveEnabled: 'Allow phone numbers in live chat',
+  phoneNumbersMinLevel: 'Minimum level to share a phone number',
+  phoneNumbersExemptRoles: 'Roles that share phone numbers at any level',
   blockedWords: 'Extra blocked words',
   maintenanceMessage: 'Maintenance message',
   youtubeEnabled: 'YouTube music in lives (needs YOUTUBE_API_KEY)',
@@ -93,6 +98,15 @@ const LABELS: Record<string, string> = {
   maxActiveGlobal: 'Bags running at once (whole platform)',
 };
 
+const ROLE_LABELS: Record<PhoneExemptRole, string> = {
+  support: 'Support staff',
+  moderator: 'Moderator staff',
+  finance: 'Finance staff',
+  admin: 'Admins',
+  superadmin: 'Super admins',
+  platform_moderator: 'Platform moderators (app)',
+};
+
 const SECTIONS: { key: string; title: string; help: string }[] = [
   { key: 'features', title: 'Features', help: 'Kill switches. Changes apply within ~30 seconds.' },
   {
@@ -115,7 +129,7 @@ const SECTIONS: { key: string; title: string; help: string }[] = [
   {
     key: 'moderation',
     title: 'Moderation',
-    help: 'Applied to chat, comments, posts, room titles and profiles.',
+    help: 'Applied to chat, comments, posts, room titles and profiles. Phone numbers can be allowed in private messages and live chat only, from a minimum level (exempt roles skip it); links, messenger handles and e-mails stay blocked everywhere.',
   },
   {
     key: 'platformModerators',
@@ -148,6 +162,16 @@ function Field({ name, value }: { name: string; value: unknown }) {
     return (
       <Form.Item name={name} label={label} rules={[{ required: true }]}>
         <InputNumber style={{ width: '100%' }} step={value < 1 ? 0.01 : 1} />
+      </Form.Item>
+    );
+  }
+  if (name === 'phoneNumbersExemptRoles') {
+    return (
+      <Form.Item name={name} label={label}>
+        <Select
+          mode="multiple"
+          options={PHONE_EXEMPT_ROLES.map((r) => ({ value: r, label: ROLE_LABELS[r] }))}
+        />
       </Form.Item>
     );
   }

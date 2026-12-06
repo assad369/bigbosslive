@@ -43,6 +43,28 @@ SightGuard review queue, the `review.completed` webhook undoes it:
 Undoing works because every check sends a content ref as metadata, which SightGuard echoes back
 on the webhook.
 
+## Phone numbers in chats
+
+Admins choose in Settings → Moderation whether phone numbers may be sent in private messages
+(`moderation.phoneNumbersInboxEnabled`, on by default) and in live chat
+(`phoneNumbersLiveEnabled`, off by default), from which level (`phoneNumbersMinLevel`), and which
+roles skip the level (`phoneNumbersExemptRoles`: staff by their token's admin role, and platform
+moderators). The same rules (`modules/moderation/phone-sharing.ts`) apply in both checks:
+
+- the local word filter lets a number through when the sender may share one there, and refuses
+  it with 422 `contact_number_not_allowed` and the reason otherwise;
+- SightGuard's `text.contact_info` flags phone numbers and e-mails alike. Its rejection is
+  overridden only when `text.contact_info` is the sole rejecting reason, every flagged span is a
+  phone number (6 or more digits, ASCII or Bengali) and the text holds no e-mail. Otherwise it
+  stays `content_rejected`.
+
+Links, messenger handles and e-mails are refused whatever the rules. Every other field (names,
+bios, titles, posts, comments) still refuses numbers.
+
+Keep the SightGuard policy for `contact_info` on `private_chat` and `live_chat` at **reject**.
+At review, a message with a number is published and still lands in the review queue, where a
+moderator's reject would remove it despite the admin's rules.
+
 ## Live streams
 
 Live-stream supervision is **off in production for now**: no LiveKit connection is set up in

@@ -126,6 +126,7 @@ class BBAvatar extends StatelessWidget {
     this.frameFormat,
     this.badge,
     this.showBadge = true,
+    this.badgeSize,
     this.live = false,
     this.ring = false,
   });
@@ -137,6 +138,7 @@ class BBAvatar extends StatelessWidget {
     bool live = false,
     bool ring = false,
     bool showBadge = true,
+    double? badgeSize,
     String fallbackName = '',
   }) : this(
          key: key,
@@ -147,6 +149,7 @@ class BBAvatar extends StatelessWidget {
          frameFormat: user?.frameFormat,
          badge: user?.badge,
          showBadge: showBadge,
+         badgeSize: badgeSize,
          live: live,
          ring: ring,
        );
@@ -163,6 +166,10 @@ class BBAvatar extends StatelessWidget {
   /// Off where the row draws the badge elsewhere (chat shows it inline), so it never
   /// appears twice.
   final bool showBadge;
+
+  /// Overrides the badge's usual size (`AvatarBadgeSlot.sizeFor`) and its minimum avatar
+  /// size: a caller that sets it wants the badge shown at that size (stage tiles).
+  final double? badgeSize;
   final bool live;
 
   /// Force a gold ring (e.g. the host's seat).
@@ -184,7 +191,9 @@ class BBAvatar extends StatelessWidget {
         ? BBColors.goldGradient
         : null;
     final drawBadge =
-        showBadge && badge != null && size >= AvatarBadgeSlot.minAvatarSize;
+        showBadge &&
+        badge != null &&
+        (badgeSize != null || size >= AvatarBadgeSlot.minAvatarSize);
     final avatar = Container(
       width: size,
       height: size,
@@ -239,7 +248,7 @@ class BBAvatar extends StatelessWidget {
             Positioned(
               right: 0,
               bottom: 0,
-              child: AvatarBadgeSlot.badge(badge!, size),
+              child: AvatarBadgeSlot.badge(badge!, size, size: badgeSize),
             ),
           if (live)
             Positioned(

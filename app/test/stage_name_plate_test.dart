@@ -1,5 +1,6 @@
 import 'package:bigboss_live/core/theme/bb_colors.dart';
 import 'package:bigboss_live/core/utils/format.dart';
+import 'package:bigboss_live/core/widgets/tier_badge.dart';
 import 'package:bigboss_live/core/widgets/widgets.dart';
 import 'package:bigboss_live/features/live/live_stage.dart';
 import 'package:bigboss_live/models/models.dart';
@@ -21,6 +22,7 @@ void main() {
     required bool compact,
     double? width,
     double textScale = 1,
+    UserBrief who = user,
   }) => tester.pumpWidget(
     MaterialApp(
       home: MediaQuery(
@@ -31,7 +33,7 @@ void main() {
             child: SizedBox(
               width: width ?? (compact ? 68 : 180),
               child: StageNamePlate(
-                user: user,
+                user: who,
                 diamonds: diamonds,
                 isHost: true,
                 compact: compact,
@@ -143,5 +145,23 @@ void main() {
   ) async {
     await pump(tester, compact: true, width: 68, textScale: 2.5);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a co-host tile shows the tier badge on a larger avatar', (
+    tester,
+  ) async {
+    const badged = UserBrief(
+      id: 'u2',
+      shortId: '202',
+      displayName: 'Co-host',
+      vipTier: 3,
+      badge: TierBadge(imageUrl: 'https://cdn.test/badge.png'),
+    );
+    await pump(tester, compact: true, width: 110, who: badged);
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(BBAvatar)).width, greaterThan(28));
+    final badge = find.byType(TierBadgeView);
+    expect(badge, findsOneWidget);
+    expect(tester.getSize(badge).width, greaterThanOrEqualTo(12));
   });
 }

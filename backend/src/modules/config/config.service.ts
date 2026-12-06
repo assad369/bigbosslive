@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MAX_GIFT_RECEIVERS, MAX_VIDEO_SEATS } from '@bigboss/shared';
+import { MAX_GIFT_RECEIVERS, MAX_VIDEO_SEATS, PHONE_EXEMPT_ROLES } from '@bigboss/shared';
 import type { Ctx } from '../../context.js';
 import { badRequest } from '../../lib/errors.js';
 
@@ -99,6 +99,19 @@ export const CONFIG_SCHEMAS = {
     blockedWords: z.array(z.string().trim().min(2).max(40)).max(2000).default([]),
     /** Reject text containing phone numbers or URLs (anti-solicitation). */
     blockContactInfo: z.boolean().default(true),
+    /**
+     * Phone numbers in private messages and in live chat (`modules/moderation/phone-sharing.ts`).
+     * Links, messenger handles and e-mails stay blocked either way.
+     */
+    phoneNumbersInboxEnabled: z.boolean().default(true),
+    phoneNumbersLiveEnabled: z.boolean().default(false),
+    /** Senders below this level can't share a phone number (exempt roles always can). */
+    phoneNumbersMinLevel: z.number().int().min(0).max(1000).default(0),
+    /** Staff roles (the token claim) and `platform_moderator` that skip the level rule. */
+    phoneNumbersExemptRoles: z
+      .array(z.enum(PHONE_EXEMPT_ROLES))
+      .max(PHONE_EXEMPT_ROLES.length)
+      .default(['superadmin', 'admin', 'moderator', 'platform_moderator']),
   }),
   pk: z.object({
     /** Allowed round lengths. */

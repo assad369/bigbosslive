@@ -30,7 +30,7 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?https://bigbossapi.asadsoft.cloud}
       LINK_SERVICE_KEY: ${LINK_SERVICE_KEY:?same as the main app and link-web}
       MONGODB_URI: ${MONGODB_URI:?same as the main app}
-      REDIS_URL: ${REDIS_URL:?the main app Redis on its private address, redis://default:PASSWORD@10.90.0.2:6385/0}
+      REDIS_URL: ${REDIS_URL:?the main app Redis on its private address, redis://default:PASSWORD@10.90.0.2:16379/0}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?same as the main app}
       FIREBASE_SERVICE_ACCOUNT_BASE64: ${FIREBASE_SERVICE_ACCOUNT_BASE64:?same as the main app}
       LIVEKIT_URL: ${LIVEKIT_URL:?same as the main app}
@@ -98,7 +98,7 @@ services:
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:?https://bigbossapi.asadsoft.cloud}
       LINK_SERVICE_KEY: ${LINK_SERVICE_KEY:?same as the main app and link-web}
       MONGODB_URI: ${MONGODB_URI:?same as the main app}
-      REDIS_URL: ${REDIS_URL:?the main app Redis on its private address, redis://default:PASSWORD@10.90.0.2:6385/0}
+      REDIS_URL: ${REDIS_URL:?the main app Redis on its private address, redis://default:PASSWORD@10.90.0.2:16379/0}
       FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:?same as the main app}
       FIREBASE_SERVICE_ACCOUNT_BASE64: ${FIREBASE_SERVICE_ACCOUNT_BASE64:?same as the main app}
       LIVEKIT_URL: ${LIVEKIT_URL:?same as the main app}

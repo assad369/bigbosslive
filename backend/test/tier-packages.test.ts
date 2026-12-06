@@ -255,4 +255,33 @@ describe('admin grants and removal', () => {
     expect(await brief('revoked')).toMatchObject({ vipTier: 0, badge: null });
     await h.api.delete(`/v1/admin/tier-packages/${pkg.id}`).set(admin()).expect(204);
   });
+
+  it('remove all takes every package away in one step', async () => {
+    const a = await create({ tier: 1, name: 'All A', priceDiamonds: 0 });
+    const b = await create({ tier: 4, name: 'All B', priceDiamonds: 0 });
+    await h.user('stripped');
+    await grant('stripped', { packageId: a.id }).expect(200);
+    await grant('stripped', { packageId: b.id }).expect(200);
+    expect((await brief('stripped')).vipTier).toBe(4);
+
+    const res = await h.api.delete('/v1/admin/users/stripped/tier-packages').set(admin());
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(res.body).toEqual({ removed: 2 });
+    expect(await brief('stripped')).toMatchObject({ vipTier: 0, badge: null });
+    const listed = await h.api.get('/v1/admin/users/stripped/tier-packages').set(admin());
+    expect(listed.body.items).toEqual([]);
+    expect(
+      await h.ctx.col.auditLogs.countDocuments({
+        action: 'user.tier_package.revoke_all',
+        targetId: 'stripped',
+      }),
+    ).toBe(1);
+
+    // Nothing left: a repeat is a no-op and audits nothing.
+    const again = await h.api.delete('/v1/admin/users/stripped/tier-packages').set(admin());
+    expect(again.body).toEqual({ removed: 0 });
+    expect(
+      await h.ctx.col.auditLogs.countDocuments({ action: 'user.tier_package.revoke_all' }),
+    ).toBe(1);
+  });
 });

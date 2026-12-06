@@ -5,7 +5,12 @@ import {
   type ModerationMetadata,
   type ModerationVerdict,
 } from '../../infra/sightguard.js';
-import { contentRejected, moderationUnavailable } from '../../lib/errors.js';
+import {
+  contactNumberNotAllowed,
+  contentRejected,
+  moderationUnavailable,
+} from '../../lib/errors.js';
+import { askPhones, isPhoneOnlyRejection, type PhonePolicy } from '../moderation/phone-sharing.js';
 
 /** SightGuard channels: each selects a policy (thresholds, fail mode) in its dashboard. */
 export type TextChannel =
@@ -65,22 +70,37 @@ export class SightGuardService {
     return this.enabled && this.ctx.env.SIGHTGUARD_VIDEO_ENABLED;
   }
 
-  /** Throws `content_rejected` when the text is rejected; allows when SightGuard is down. */
+  /**
+   * Throws `content_rejected` when the text is rejected; allows when SightGuard is down. With
+   * `phones`, a rejection caused only by phone numbers is allowed when the policy says so, and
+   * throws `contact_number_not_allowed` otherwise.
+   */
   async assertText(
     channel: TextChannel,
     text: string,
     uid: string,
     ref?: ContentRef,
+    phones?: PhonePolicy,
   ): Promise<void> {
     if (!this.enabled || !text.trim()) return;
     const v = await this.failOpen(channel, () =>
       this.ctx.sightguard.moderateText(text, { channel, userRef: uid, metadata: metadataOf(ref) }),
     );
-    if (v?.decision === 'reject') throw contentRejected(v.categories);
+    if (v?.decision !== 'reject') return;
+    if (await this.phoneAllowed(text, v, phones)) return;
+    throw contentRejected(v.categories);
   }
 
-  /** Live chat: a tight time budget keeps chat instant. On timeout the message goes out. */
-  async assertChat(text: string, uid: string, ref: ContentRef): Promise<void> {
+  /**
+   * Live chat: a tight time budget keeps chat instant. On timeout the message goes out.
+   * `phones` works as in `assertText`.
+   */
+  async assertChat(
+    text: string,
+    uid: string,
+    ref: ContentRef,
+    phones?: PhonePolicy,
+  ): Promise<void> {
     if (!this.enabled || !text.trim()) return;
     const v = await this.failOpen('live_chat', () =>
       this.ctx.sightguard.moderateText(text, {
@@ -90,8 +110,27 @@ export class SightGuardService {
         timeoutMs: this.ctx.env.SIGHTGUARD_CHAT_TIMEOUT_MS,
       }),
     );
-    if (v?.decision === 'reject')
-      throw contentRejected(v.categories, 'Message not sent: it breaks the community guidelines');
+    if (v?.decision !== 'reject') return;
+    if (await this.phoneAllowed(text, v, phones)) return;
+    throw contentRejected(v.categories, 'Message not sent: it breaks the community guidelines');
+  }
+
+  /**
+   * True when `v` rejects `text` for phone numbers alone and `phones` lets the sender share them
+   * (the caller then lets the text through). Throws `contact_number_not_allowed` when it
+   * doesn't. False for any other rejection, which the caller keeps.
+   */
+  private async phoneAllowed(
+    text: string,
+    v: ModerationVerdict,
+    phones: PhonePolicy | undefined,
+  ): Promise<boolean> {
+    if (!phones || !isPhoneOnlyRejection(text, v)) return false;
+    const d = await askPhones(phones, (err) =>
+      this.ctx.log.warn({ err }, 'phone sharing policy failed, keeping the rejection'),
+    );
+    if (!d.allowed) throw contactNumberNotAllowed(d.message);
+    return true;
   }
 
   /** SightGuard fetches the image from its public URL (uploads never pass through the API). */

@@ -349,8 +349,9 @@ export function privacyView(): View {
         our moderators when needed for safety.
       </p>
       <p>
-        Private messages may contain phone numbers. Be careful what you share with people you don't
-        know.
+        Private messages, and live chat where we allow it, may contain phone numbers. A phone number
+        you send in a live is seen by everyone in that room. Be careful what you share with people
+        you don't know.
       </p>
       <p>
         You can unsend a private message you sent: both of you then see that it was unsent instead

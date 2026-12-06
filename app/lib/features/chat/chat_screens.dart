@@ -10,6 +10,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/media/gallery_saver.dart';
+import '../../core/network/api_exception.dart';
 import '../../core/providers.dart';
 import '../../core/theme/bb_colors.dart';
 import '../../core/utils/format.dart';
@@ -337,14 +338,32 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       });
     } catch (e) {
       if (!mounted) return;
-      // Keep what the user wrote; the bubble offers a retry.
-      setState(() {
-        final i = _messages.indexWhere((m) => m.id == clientId);
-        if (i >= 0) _messages[i] = _messages[i].asFailed(failed: true);
-      });
+      if (e is ApiException && _refusals.contains(e.code)) {
+        // The text itself was refused (a phone number the admin doesn't allow here, a link…):
+        // a retry can't succeed, so hand the words back to edit instead of a failed bubble.
+        _outbox.remove(clientId);
+        setState(() => _messages.removeWhere((m) => m.id == clientId));
+        if (text != null && _input.text.trim().isEmpty) {
+          _input.text = text;
+          _input.selection = TextSelection.collapsed(offset: text.length);
+        }
+      } else {
+        // Keep what the user wrote; the bubble offers a retry.
+        setState(() {
+          final i = _messages.indexWhere((m) => m.id == clientId);
+          if (i >= 0) _messages[i] = _messages[i].asFailed(failed: true);
+        });
+      }
       showError(context, e);
     }
   }
+
+  /// Server refusals of the message's content, which a retry would only repeat.
+  static const _refusals = {
+    'contact_number_not_allowed',
+    'contact_info_blocked',
+    'content_rejected',
+  };
 
   void _retry(ChatMessage m) {
     final draft = _outbox[m.id];

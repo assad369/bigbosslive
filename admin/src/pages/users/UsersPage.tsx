@@ -5,7 +5,7 @@ import { VIP_TIERS } from '@bigboss/shared';
 import { FilterBar, Money, PageHeader, StatusTag, UserCell } from '../../components/common';
 import { activeTierOf } from '../../lib/tiers';
 import { ServerTable } from '../../components/ServerTable';
-import { AssignTierPackageModal } from '../../components/TierPackageAdmin';
+import { AssignTierPackageModal, RemoveTierPackageModal } from '../../components/TierPackageAdmin';
 import { useAuth } from '../../auth/useAuth';
 import { ago } from '../../lib/format';
 
@@ -59,6 +59,7 @@ export function UsersPage({ agentsOnly = false }: { agentsOnly?: boolean }) {
   const { can } = useAuth();
   /** The user the "Assign tier" dialog is open for. */
   const [assignUid, setAssignUid] = useState<string | null>(null);
+  const [removeUid, setRemoveUid] = useState<string | null>(null);
 
   return (
     <>
@@ -171,9 +172,18 @@ export function UsersPage({ agentsOnly = false }: { agentsOnly?: boolean }) {
                   title: '',
                   key: 'actions',
                   render: (_: unknown, u: AdminUser) => (
-                    <Button size="small" icon={<CrownFilled />} onClick={() => setAssignUid(u._id)}>
-                      Assign tier
-                    </Button>
+                    <Space size={4}>
+                      <Button
+                        size="small"
+                        icon={<CrownFilled />}
+                        onClick={() => setAssignUid(u._id)}
+                      >
+                        Assign tier
+                      </Button>
+                      <Button size="small" danger onClick={() => setRemoveUid(u._id)}>
+                        Remove tier
+                      </Button>
+                    </Space>
                   ),
                 },
               ]
@@ -182,6 +192,9 @@ export function UsersPage({ agentsOnly = false }: { agentsOnly?: boolean }) {
       />
       {assignUid && (
         <AssignTierPackageModal uid={assignUid} open onClose={() => setAssignUid(null)} />
+      )}
+      {removeUid && (
+        <RemoveTierPackageModal uid={removeUid} open onClose={() => setRemoveUid(null)} />
       )}
     </>
   );

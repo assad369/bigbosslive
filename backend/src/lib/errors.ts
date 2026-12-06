@@ -51,6 +51,9 @@ export const GUIDELINES_MESSAGE = 'This content breaks the community guidelines'
 /** Moderation (SightGuard) refused the content. */
 export const contentRejected = (categories: string[] = [], message = GUIDELINES_MESSAGE) =>
   new AppError(422, 'content_rejected', message, { categories });
+/** A phone number the sender may not share here (`moderation.phoneNumbers*`). */
+export const contactNumberNotAllowed = (message: string) =>
+  new AppError(422, 'contact_number_not_allowed', message);
 /** A fail-closed moderation check (avatars, live covers) could not run. */
 export const moderationUnavailable = () =>
   new AppError(

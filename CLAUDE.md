@@ -624,8 +624,22 @@ the full contract.
   - Avatars and live covers/backgrounds fail **closed**, with 503 `moderation_unavailable`.
   - A reject is 422 `content_rejected`.
   - The word filter (`assertClean`) still runs first. It refuses phone numbers, links and
-    messenger handles everywhere except inbox messages, which pass `allowNumbers`: phone
-    numbers go through there, links and handles don't.
+    messenger handles everywhere, except phone numbers in inbox messages and live chat when
+    the admin allows them (see below).
+- **Phone numbers in chats** (`modules/moderation/phone-sharing.ts`, ported from new_alo_live):
+  `moderation.phoneNumbersInboxEnabled` (on) / `phoneNumbersLiveEnabled` (off),
+  `phoneNumbersMinLevel`, and `phoneNumbersExemptRoles` (`PHONE_EXEMPT_ROLES`: the token's
+  admin claim, never the Mongo mirror, plus `platform_moderator`), edited in Settings →
+  Moderation.
+  - `ChatService.send` and `LiveService.chat` build one lazy `moderation.phonePolicy(where,
+    actor)` and pass it to both `assertClean` (`{ phones }`) and SightGuard. A refused number
+    is 422 `contact_number_not_allowed` with the reason ("from level N"). The policy fails
+    closed.
+  - SightGuard's `text.contact_info` is overridden only when it is the sole rejecting reason,
+    every flagged span is a phone number (6+ digits, Bengali digits too), and the text has no
+    e-mail (`isPhoneOnlyRejection`). Links, handles and e-mails stay blocked.
+  - The app filters nothing itself; it shows the server's message, and the inbox hands a
+    refused text back to the composer.
 - Uploads never pass through the API, so images are checked **by URL** when the URL is saved.
   Profile and room fields are checked only when they change. Platform `admin/` assets are skipped.
 - A `review` verdict publishes now. Each check sends a `ContentRef` (ids allocated *before* the

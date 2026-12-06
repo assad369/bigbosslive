@@ -1,0 +1,29 @@
+# BigBoss Live: makes the Redis on Engine 2 reachable from the api replicas on other servers, over
+# the private (WireGuard) network only. A resource of its own, so deploys of the main app never cut
+# the other servers off from Redis. Redis itself has no public port.
+#
+#   Coolify resource (on Engine 2) -> Build Pack: Docker Compose
+#   -> Docker Compose Location: /docker-compose.coolify.redis-forward.yml · no domains · auto deploy off
+#
+# Replicas elsewhere use REDIS_URL=redis://default:PASSWORD@10.90.0.2:16379/0.
+# Walkthrough: docs/COOLIFY.md, "Several servers".
+
+services:
+  redis-forward:
+    build:
+      context: infra/coolify/redis-forward
+    environment:
+      # Host part of the database's Internal URL in Coolify (its UUID).
+      REDIS_HOST: ${REDIS_HOST:?the Coolify Redis database UUID}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+    ports:
+      [
+        '${NODE_PRIVATE_IP:?WireGuard address of this server, e.g. 10.90.0.2}:${REDIS_FORWARD_PORT:-16379}:6379',
+      ]
+    restart: unless-stopped
+    networks: [coolify]
+
+networks:
+  # Coolify's destination network, where the database's hostname resolves.
+  coolify:
+    external: true

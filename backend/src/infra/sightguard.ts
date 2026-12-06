@@ -21,6 +21,10 @@ export interface ModerationVerdict {
   decision: 'allow' | 'review' | 'reject';
   /** Category ids of the reasons, e.g. `nudity.explicit`, `text.insult`. */
   categories: string[];
+  /** Text checks: each reason's own decision (`review` reasons don't block). */
+  reasons?: { category: string; decision: 'review' | 'reject' }[];
+  /** Text checks: what was flagged, as character offsets into the submitted text. */
+  matches?: { category: string; start: number; end: number }[];
 }
 
 export interface ModerationRequest {
@@ -102,11 +106,26 @@ export function createSightGuardGateway(
   const connectionId = env.SIGHTGUARD_LIVEKIT_CONNECTION_ID;
   const client = new SightGuard({ apiKey, baseUrl, timeoutMs: 5000, retries: 1, fetch: fetchImpl });
 
-  const verdict = (r: { decision: string; reasons?: { category: string }[] }) => ({
+  const verdict = (r: {
+    decision: string;
+    reasons?: { category: string; decision?: string }[];
+  }): ModerationVerdict => ({
     decision: (r.decision === 'reject' || r.decision === 'review'
       ? r.decision
       : 'allow') as ModerationVerdict['decision'],
     categories: (r.reasons ?? []).map((x) => x.category),
+  });
+  const textVerdict = (r: {
+    decision: string;
+    reasons?: { category: string; decision?: string }[];
+    matches?: { category: string; start: number; end: number }[];
+  }): ModerationVerdict => ({
+    ...verdict(r),
+    reasons: (r.reasons ?? []).map((x) => ({
+      category: x.category,
+      decision: x.decision === 'review' ? 'review' : 'reject',
+    })),
+    matches: (r.matches ?? []).map(({ category, start, end }) => ({ category, start, end })),
   });
 
   /** Retryable failures become `ModerationUnavailableError`; the rest are rethrown. */
@@ -132,7 +151,7 @@ export function createSightGuardGateway(
           { fallback: 'throw', timeoutMs: timeoutMs ?? 2000 },
         ),
       );
-      return verdict(r);
+      return textVerdict(r);
     },
     async moderateImageUrl(url, { channel, userRef, metadata, timeoutMs }) {
       const r = await call(() =>

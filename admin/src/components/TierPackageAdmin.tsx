@@ -8,6 +8,8 @@ import {
   Empty,
   Form,
   InputNumber,
+  List,
+  Modal,
   Row,
   Segmented,
   Space,
@@ -16,7 +18,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { CrownOutlined } from '@ant-design/icons';
+import { CrownOutlined, DeleteOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import {
   MAX_GRANT_DAYS,
@@ -36,6 +38,34 @@ const tierFilterOptions = [
   { value: 0, label: 'All' },
   ...[...VIP_TIERS].reverse().map((t) => ({ value: t.tier, label: t.label })),
 ];
+
+const userPath = (uid: string) => `/admin/users/${encodeURIComponent(uid)}/tier-packages`;
+const ownedKey = (uid: string) => ['user-tier-packages', uid];
+/** Everything that shows a user's tier package, refreshed after a grant or removal. */
+const tierInvalidate = (uid: string) => [
+  ownedKey(uid),
+  ['user', uid],
+  ['users'],
+  ['tier-packages'],
+];
+const revokeOne = (uid: string, o: OwnedTierPackage) =>
+  send('delete', `${userPath(uid)}/${o.package.id}`);
+const revokeAll = (uid: string) => send<{ removed: number }>('delete', userPath(uid));
+const useOwned = (uid: string, enabled = true) =>
+  useQuery({
+    queryKey: ownedKey(uid),
+    queryFn: () => get<{ items: OwnedTierPackage[] }>(userPath(uid)),
+    enabled,
+  });
+
+const statusTag = (o: OwnedTierPackage) =>
+  o.worn ? (
+    <Tag color="green">Wearing</Tag>
+  ) : o.expired ? (
+    <Tag color="red">Expired</Tag>
+  ) : (
+    <Tag>Owned</Tag>
+  );
 
 /**
  * Give a user a tier package for free. It replaces what they wear now and is worn at once.
@@ -77,12 +107,12 @@ export function AssignTierPackageModal({
         onClose();
       }}
       initialValues={initialValues}
-      invalidate={[['user', uid], ['user-tier-packages', uid], ['users'], ['tier-packages']]}
+      invalidate={tierInvalidate(uid)}
       submit={(v) => {
         if (!picked) return Promise.reject(new Error('Pick a package'));
         return send(
           'post',
-          `/admin/users/${encodeURIComponent(uid)}/tier-packages`,
+          userPath(uid),
           { packageId: picked.id, days: v.days ?? undefined },
           { 'Idempotency-Key': intentKey },
         );
@@ -164,20 +194,111 @@ export function AssignTierPackageModal({
   );
 }
 
+/**
+ * Take tier packages away from a user: one at a time or all at once. Opened from the Users
+ * list and the user header, so staff need not find the detail tab.
+ */
+export function RemoveTierPackageModal({
+  uid,
+  open,
+  onClose,
+}: {
+  uid: string;
+  open: boolean;
+  onClose: () => void;
+}) {
+  const q = useOwned(uid, open);
+  const items = q.data?.items ?? [];
+  const worn = items.find((o) => o.worn) ?? null;
+  const invalidate = tierInvalidate(uid);
+
+  return (
+    <Modal
+      open={open}
+      title="Remove Tier Package"
+      onCancel={onClose}
+      width={560}
+      destroyOnHidden
+      footer={
+        <Space>
+          <Button onClick={onClose}>Close</Button>
+          {items.length > 0 && (
+            <ActionButton
+              danger
+              type="primary"
+              size="middle"
+              icon={<DeleteOutlined />}
+              label="Remove all"
+              confirm="Take every tier package away from this user? Their badge comes off at once."
+              run={() => revokeAll(uid)}
+              invalidate={invalidate}
+              success="All tier packages removed"
+            />
+          )}
+        </Space>
+      }
+    >
+      {q.error && <Alert type="error" showIcon message={(q.error as Error).message} />}
+      {q.isLoading ? (
+        <Spin />
+      ) : !items.length ? (
+        <Empty description="This user has no tier packages" />
+      ) : (
+        <>
+          <Space align="start" size="large" style={{ marginBottom: 16 }}>
+            <TierBadgePreview badge={worn?.package.badge ?? null} size={56} />
+            <Descriptions column={1} size="small">
+              <Descriptions.Item label="Wearing">
+                {worn ? <VipTag tier={worn.package.tier} /> : 'None'}
+              </Descriptions.Item>
+              <Descriptions.Item label="Package">{worn?.package.name ?? '—'}</Descriptions.Item>
+              <Descriptions.Item label="Expires at">
+                {worn ? dateTime(worn.expiresAt) : '—'}
+              </Descriptions.Item>
+            </Descriptions>
+          </Space>
+          <List<OwnedTierPackage>
+            size="small"
+            bordered
+            dataSource={items}
+            rowKey={(o) => o.package.id}
+            renderItem={(o) => (
+              <List.Item
+                actions={[
+                  <ActionButton
+                    key="remove"
+                    danger
+                    label="Remove"
+                    confirm={`Take “${o.package.name}” away from this user?${o.worn ? ' It comes off at once.' : ''}`}
+                    run={() => revokeOne(uid, o)}
+                    invalidate={invalidate}
+                    success="Removed"
+                  />,
+                ]}
+              >
+                <Space>
+                  <TierBadgePreview badge={o.package.badge} size={32} />
+                  <Typography.Text strong>{o.package.name}</Typography.Text>
+                  <VipTag tier={o.package.tier} />
+                  {statusTag(o)}
+                </Space>
+              </List.Item>
+            )}
+          />
+        </>
+      )}
+    </Modal>
+  );
+}
+
 /** The user detail's "Tier package" tab: what they wear, what they hold, grant and remove. */
 export function UserTierPackages({ uid }: { uid: string }) {
   const { can } = useAuth();
   const [assigning, setAssigning] = useState(false);
-  const key = ['user-tier-packages', uid];
-  const q = useQuery({
-    queryKey: key,
-    queryFn: () =>
-      get<{ items: OwnedTierPackage[] }>(`/admin/users/${encodeURIComponent(uid)}/tier-packages`),
-  });
+  const q = useOwned(uid);
   const worn = q.data?.items.find((o) => o.worn) ?? null;
-  const invalidate = [key, ['user', uid], ['users'], ['tier-packages']];
-  const revoke = (o: OwnedTierPackage) =>
-    send('delete', `/admin/users/${encodeURIComponent(uid)}/tier-packages/${o.package.id}`);
+  const invalidate = tierInvalidate(uid);
+  const revoke = (o: OwnedTierPackage) => revokeOne(uid, o);
 
   return (
     <>
@@ -249,14 +370,7 @@ export function UserTierPackages({ uid }: { uid: string }) {
           {
             title: 'Status',
             key: 's',
-            render: (_, o) =>
-              o.worn ? (
-                <Tag color="green">Wearing</Tag>
-              ) : o.expired ? (
-                <Tag color="red">Expired</Tag>
-              ) : (
-                <Tag>Owned</Tag>
-              ),
+            render: (_, o) => statusTag(o),
           },
           { title: 'Expires', dataIndex: 'expiresAt', render: dateTime },
           { title: 'Acquired', dataIndex: 'acquiredAt', render: dateTime },

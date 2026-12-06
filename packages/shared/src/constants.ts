@@ -2,6 +2,13 @@
 export const ADMIN_ROLES = ['support', 'moderator', 'finance', 'admin', 'superadmin'] as const;
 export type AdminRole = (typeof ADMIN_ROLES)[number];
 
+/**
+ * Roles that `moderation.phoneNumbersExemptRoles` may name: staff (the token's admin claim) and
+ * app users with the platform moderator role.
+ */
+export const PHONE_EXEMPT_ROLES = [...ADMIN_ROLES, 'platform_moderator'] as const;
+export type PhoneExemptRole = (typeof PHONE_EXEMPT_ROLES)[number];
+
 /** Dashboard (Firebase email) password length, enforced by the API and the admin forms. */
 export const ADMIN_PASSWORD_MIN_LENGTH = 10;
 export const ADMIN_PASSWORD_MAX_LENGTH = 128;

@@ -114,6 +114,44 @@ describe('chat', () => {
       expect(bad.body.error.code).toBe('contact_info_blocked');
     }
   });
+
+  it('follows the admin phone number rules for messages', async () => {
+    const moderation = await h.ctx.services.config.get('moderation');
+    const setRules = (v: object) =>
+      h.ctx.services.config.set('moderation', { ...moderation, ...v }, 'test');
+    const send = (uid: string, text: string, role?: 'admin' | 'support') =>
+      h.api
+        .post('/v1/chat/messages')
+        .set(h.as(uid, role))
+        .send({ toUserId: 'ben', type: 'text', text });
+    await h.user('pm', { platformModerator: { since: new Date(), by: 'boss' } });
+    await h.user('vet', { level: { level: 7 } });
+    try {
+      await setRules({ phoneNumbersInboxEnabled: false });
+      const off = await send('ann', 'my number 01711223344');
+      expect(off.status).toBe(422);
+      expect(off.body.error).toMatchObject({
+        code: 'contact_number_not_allowed',
+        message: "Phone numbers can't be shared in messages",
+      });
+
+      await setRules({ phoneNumbersInboxEnabled: true, phoneNumbersMinLevel: 5 });
+      const low = await send('ann', 'my number 01711223344');
+      expect(low.status).toBe(422);
+      expect(low.body.error.message).toBe('You can share phone numbers from level 5');
+      expect((await send('vet', 'my number 01711223344')).status).toBe(201);
+      expect((await send('pm', 'my number 01711223344')).status).toBe(201);
+      // The token's claim counts, not a role the user doc merely mirrors.
+      expect((await send('cat', 'my number 01711223344', 'admin')).status).toBe(201);
+      expect((await send('cat', 'my number 01711223344', 'support')).status).toBe(422);
+      // Links stay blocked whatever the rules.
+      expect((await send('vet', 'see bigboss.xyz')).body.error.code).toBe('contact_info_blocked');
+      // Text without a number never asks the rules.
+      expect((await send('ann', 'hello there')).status).toBe(201);
+    } finally {
+      await h.ctx.services.config.set('moderation', moderation, 'test');
+    }
+  });
 });
 
 describe('feed', () => {

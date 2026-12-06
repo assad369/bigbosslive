@@ -461,6 +461,27 @@ export class TierPackagesService {
     });
   }
 
+  /** Take back every package the user holds; the worn one comes off. Returns what went. */
+  async revokeAll(uid: string): Promise<{ packageIds: string[] }> {
+    return this.ctx.db.withTransaction(async (session) => {
+      const rows = await this.ctx.col.userTierPackages
+        .find({ userId: uid }, { session, projection: { packageId: 1 } })
+        .toArray();
+      if (rows.length) {
+        await this.ctx.col.userTierPackages.deleteMany(
+          { userId: uid, _id: { $in: rows.map((r) => r._id) } },
+          { session },
+        );
+      }
+      const wearing = await this.ctx.col.users.findOne(
+        { _id: uid, 'vip.packageId': { $type: 'objectId' } },
+        { session, projection: { _id: 1 } },
+      );
+      if (wearing) await this.writeSlot(session, uid, null, null);
+      return { packageIds: rows.map((r) => String(r.packageId)) };
+    });
+  }
+
   /**
    * Clear worn slots whose package expired and drop their hosts' Popular rank. Reads already
    * treat them as none (`activeVipTier`); this keeps stored state honest. Hourly job.

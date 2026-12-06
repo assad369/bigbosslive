@@ -27,6 +27,7 @@ import {
 } from '../../lib/errors.js';
 import { hashPassword, verifyPassword } from '../../lib/password.js';
 import { addSeconds } from '../../lib/time.js';
+import type { AuthUser } from '../../middleware/auth.js';
 import {
   activeBadge,
   activeVipTier,
@@ -1001,19 +1002,23 @@ export class LiveService {
    * LiveKit data channel. Messages are kept briefly (TTL) so replies, deletes and reports can
    * reference them.
    */
-  async chat(roomId: ObjectId, uid: string, input: z.infer<typeof liveChatInput>) {
+  async chat(roomId: ObjectId, actor: AuthUser, input: z.infer<typeof liveChatInput>) {
+    const uid = actor.uid;
     const room = await this.getLive(roomId);
     await this.assertNotBanned(room, uid);
     let text = '';
     let voice: LiveMessageDoc['voice'] = null;
     const messageId = new ObjectId();
     if (input.type === 'text') {
-      text = await this.ctx.services.moderation.assertClean(input.text, 'chat');
-      await this.ctx.services.sightguard.assertChat(input.text, uid, {
-        type: 'live_message',
-        roomId: String(roomId),
-        messageId: String(messageId),
-      });
+      // Phone numbers as the admin allows (`moderation.phoneNumbersLiveEnabled`).
+      const phones = this.ctx.services.moderation.phonePolicy('live', actor);
+      text = await this.ctx.services.moderation.assertClean(input.text, 'chat', { phones });
+      await this.ctx.services.sightguard.assertChat(
+        input.text,
+        uid,
+        { type: 'live_message', roomId: String(roomId), messageId: String(messageId) },
+        phones,
+      );
     } else {
       if (!(await this.ctx.storage.isOwnUpload(input.voiceUrl, VOICE_FOLDER, uid)))
         throw badRequest('Voice messages must be uploaded through the app');

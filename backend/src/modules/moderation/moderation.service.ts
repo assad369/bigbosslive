@@ -8,7 +8,21 @@ import {
 } from '@bigboss/shared';
 import type { Ctx } from '../../context.js';
 import type { ReportDoc } from '../../db/schema.js';
-import { AppError, badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors.js';
+import {
+  AppError,
+  badRequest,
+  conflict,
+  contactNumberNotAllowed,
+  isDuplicateKeyError,
+  notFound,
+} from '../../lib/errors.js';
+import type { AuthUser } from '../../middleware/auth.js';
+import {
+  askPhones,
+  phoneSharingDecision,
+  type PhonePolicy,
+  type PhoneSharingWhere,
+} from './phone-sharing.js';
 import { filterText } from './textFilter.js';
 
 export const reportInput = z.object({
@@ -31,26 +45,50 @@ export class ModerationService {
    * Mask profanity and reject contact info. Use on every endpoint that accepts free text
    * (chat, comments, posts, room titles, profile fields).
    *
-   * `allowNumbers` lets phone numbers through (private inbox messages); links and messenger
-   * handles are still refused.
+   * Links and messenger handles are always refused. Phone numbers are refused too, unless
+   * `phones` (private messages and live chat, see `phonePolicy`) lets this sender share one.
    */
   async assertClean(
     text: string,
     field = 'text',
-    opts: { allowNumbers?: boolean } = {},
+    opts: { phones?: PhonePolicy } = {},
   ): Promise<string> {
     const cfg = await this.ctx.services.config.get('moderation');
     const res = filterText(text, cfg.blockedWords);
-    if (cfg.blockContactInfo && (opts.allowNumbers ? res.link : res.contactInfo)) {
+    if (!cfg.blockContactInfo) return res.text;
+    if (res.link || (res.phone && !opts.phones)) {
       throw new AppError(
         422,
         'contact_info_blocked',
-        opts.allowNumbers
+        opts.phones
           ? `Links and messenger handles are not allowed in ${field}`
           : `Contact details and links are not allowed in ${field}`,
       );
     }
+    if (res.phone && opts.phones) {
+      const d = await askPhones(opts.phones, (err) =>
+        this.ctx.log.warn({ err }, 'phone sharing policy failed, refusing the number'),
+      );
+      if (!d.allowed) throw contactNumberNotAllowed(d.message);
+    }
     return res.text;
+  }
+
+  /**
+   * May `actor` share phone numbers in `where` (`moderation.phoneNumbers*`)? Lazy: the config
+   * is read only for a message that carries a number. Roles are the token's admin claim (never
+   * the Mongo mirror) and `platform_moderator`.
+   */
+  phonePolicy(where: PhoneSharingWhere, actor: AuthUser): PhonePolicy {
+    let decision: ReturnType<PhonePolicy> | null = null;
+    return () =>
+      (decision ??= (async () => {
+        const cfg = await this.ctx.services.config.get('moderation');
+        const roles: string[] = [];
+        if (actor.adminRole) roles.push(actor.adminRole);
+        if (actor.user.platformModerator) roles.push('platform_moderator');
+        return phoneSharingDecision(cfg, where, { roles, level: actor.user.level?.level ?? 0 });
+      })());
   }
 
   // ── Reports ─────────────────────────────────────────────────────────────────

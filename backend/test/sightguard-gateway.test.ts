@@ -41,14 +41,28 @@ describe('SightGuard gateway', () => {
     const calls: Call[] = [];
     const sg = createSightGuardGateway(
       env(),
-      fetchReplying(200, { decision: 'reject', reasons: [{ category: 'text.insult' }] }, calls),
+      fetchReplying(
+        200,
+        {
+          decision: 'reject',
+          reasons: [{ category: 'text.insult', decision: 'reject' }],
+          matches: [{ category: 'text.insult', start: 0, end: 3, term: 'bad' }],
+        },
+        calls,
+      ),
     );
     const v = await sg.moderateText('bad', {
       channel: 'comment',
       userRef: 'u1',
       metadata: { type: 'comment', commentId: 'c1' },
     });
-    expect(v).toEqual({ decision: 'reject', categories: ['text.insult'] });
+    // Text verdicts keep each reason's decision and the flagged offsets (phone-only overrides).
+    expect(v).toEqual({
+      decision: 'reject',
+      categories: ['text.insult'],
+      reasons: [{ category: 'text.insult', decision: 'reject' }],
+      matches: [{ category: 'text.insult', start: 0, end: 3 }],
+    });
     expect(calls[0]!.url).toBe('https://sg.test/v1/moderate/text');
     expect(JSON.parse(calls[0]!.init.body as string)).toEqual({
       text: 'bad',

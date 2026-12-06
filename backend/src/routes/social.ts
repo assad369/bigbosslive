@@ -49,7 +49,7 @@ export function socialRoutes(ctx: Ctx): Router {
   r.post('/chat/messages', async (req, res) => {
     res
       .status(201)
-      .json({ message: await chat.send(currentUser(req).uid, parseBody(req, sendMessageInput)) });
+      .json({ message: await chat.send(currentUser(req), parseBody(req, sendMessageInput)) });
   });
 
   r.post('/chat/messages/:id/unsend', async (req, res) => {

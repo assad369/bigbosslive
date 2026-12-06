@@ -489,6 +489,15 @@ export function adminRoutes(ctx: Ctx): Router {
     res.json(result);
   });
 
+  r.delete('/users/:uid/tier-packages', can('users.edit'), async (req, res) => {
+    const { uid } = parseParams(req, uidParam);
+    const { packageIds } = await s.tierPackages.revokeAll(uid);
+    if (packageIds.length) {
+      await audit(req, 'user.tier_package.revoke_all', 'user', uid, { packageIds });
+    }
+    res.json({ removed: packageIds.length });
+  });
+
   r.delete('/users/:uid/tier-packages/:packageId', can('users.edit'), async (req, res) => {
     const { uid, packageId } = parseParams(req, uidParam.extend({ packageId: objectIdString }));
     await s.tierPackages.revoke(uid, toObjectId(packageId));

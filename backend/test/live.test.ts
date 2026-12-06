@@ -327,6 +327,32 @@ describe('live rooms', () => {
     expect(detail.body.room.seats).toHaveLength(9);
   });
 
+  it('lets phone numbers into live chat only when the admin allows them', async () => {
+    const say = (text: string) =>
+      h.api.post(`/v1/live/${roomId}/chat`).set(h.as('viewer')).send({ type: 'text', text });
+    const off = await say('call 01711223344');
+    expect(off.status).toBe(422);
+    expect(off.body.error).toMatchObject({
+      code: 'contact_number_not_allowed',
+      message: "Phone numbers can't be shared in live chat",
+    });
+
+    const moderation = await h.ctx.services.config.get('moderation');
+    await h.ctx.services.config.set(
+      'moderation',
+      { ...moderation, phoneNumbersLiveEnabled: true },
+      'test',
+    );
+    try {
+      const ok = await say('call 01711223344');
+      expect(ok.status).toBe(201);
+      expect(ok.body.message.text).toBe('call 01711223344');
+      expect((await say('add me on whatsapp')).body.error.code).toBe('contact_info_blocked');
+    } finally {
+      await h.ctx.services.config.set('moderation', moderation, 'test');
+    }
+  });
+
   it('keeps chat for replies, voice notes from our bucket, and moderator deletes', async () => {
     const first = await h.api
       .post(`/v1/live/${roomId}/chat`)

@@ -215,6 +215,60 @@ describe('SightGuard checks', () => {
     expect(h.sightguard.checks.at(-1)!.req.channel).toBe('chat_media');
   });
 
+  it('overrides a rejection for phone numbers alone as the admin rules say', async () => {
+    const phoneOnly = (text: string, number: string) => {
+      const start = text.indexOf(number);
+      h.sightguard.verdicts.set(text, {
+        decision: 'reject',
+        categories: ['text.contact_info'],
+        reasons: [{ category: 'text.contact_info', decision: 'reject' }],
+        matches: [{ category: 'text.contact_info', start, end: start + number.length }],
+      });
+    };
+    const dm = (text: string) =>
+      h.api
+        .post('/v1/chat/messages')
+        .set(h.as('ben'))
+        .send({ toUserId: 'ann', type: 'text', text });
+
+    phoneOnly('ring 01711223344', '01711223344');
+    expect((await dm('ring 01711223344')).status).toBe(201);
+    expect(h.sightguard.checks.at(-1)!.req.channel).toBe('private_chat');
+
+    // A number alongside an e-mail, or another category, stays rejected.
+    phoneOnly('01711223344 or ben@mail.test', '01711223344');
+    const mail = await dm('01711223344 or ben@mail.test');
+    expect(mail.body.error.code).toBe('content_rejected');
+    h.sightguard.verdicts.set('rude 01711223344', {
+      decision: 'reject',
+      categories: ['text.contact_info', 'text.insult'],
+      reasons: [
+        { category: 'text.contact_info', decision: 'reject' },
+        { category: 'text.insult', decision: 'reject' },
+      ],
+    });
+    expect((await dm('rude 01711223344')).body.error.code).toBe('content_rejected');
+
+    // Switched off: with the word filter out of the way, SightGuard alone refuses the number.
+    const moderation = await h.ctx.services.config.get('moderation');
+    await h.ctx.services.config.set(
+      'moderation',
+      { ...moderation, blockContactInfo: false, phoneNumbersInboxEnabled: false },
+      'test',
+    );
+    try {
+      phoneOnly('call 01711223344', '01711223344');
+      const off = await dm('call 01711223344');
+      expect(off.status).toBe(422);
+      expect(off.body.error).toMatchObject({
+        code: 'contact_number_not_allowed',
+        message: "Phone numbers can't be shared in messages",
+      });
+    } finally {
+      await h.ctx.services.config.set('moderation', moderation, 'test');
+    }
+  });
+
   it('does not submit feed videos while SIGHTGUARD_VIDEO_ENABLED is off', async () => {
     const url = img('ann', 'posts').replace('.webp', '.mp4');
     await h.api

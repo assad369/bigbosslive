@@ -67,7 +67,7 @@ optional profile field and gates nothing: age rests on the 18+ confirmation in t
 | Ads | No ads |
 | App access | Give a reviewer login: a Firebase **test phone number** with a fixed code (Firebase console → Authentication → Sign-in method → Phone). The reviewer accepts the Terms on the consent screen. |
 | Target audience | **18 and over only.** Not designed for children. |
-| Content rating (IARC) | User interaction: yes. Users can communicate with each other, share location: no, share personal info: yes (profiles, phone numbers in messages). Digital purchases: yes. Simulated gambling: yes (games of chance). Real-money gambling: answer truthfully (staked diamonds can be withdrawn). |
+| Content rating (IARC) | User interaction: yes. Users can communicate with each other, share location: no, share personal info: yes (profiles, phone numbers in messages and, where the admin allows it, live chat). Digital purchases: yes. Simulated gambling: yes (games of chance). Real-money gambling: answer truthfully (staked diamonds can be withdrawn). |
 | News app | No |
 | Government app | No |
 | Financial features | Answer truthfully about withdrawals (payouts to mobile wallets, banks and PayPal). |

@@ -43,7 +43,11 @@ import {
 } from '../../components/common';
 import { ledgerReason } from '../../lib/ledger';
 import { LiveHistoryTable } from '../live/LivePage';
-import { AssignTierPackageModal, UserTierPackages } from '../../components/TierPackageAdmin';
+import {
+  AssignTierPackageModal,
+  RemoveTierPackageModal,
+  UserTierPackages,
+} from '../../components/TierPackageAdmin';
 import { FormModal } from '../../components/FormModal';
 import { BanModal, DeviceActions, DeviceBanTag, DeviceCell } from '../../components/DeviceBans';
 import { useAuth } from '../../auth/useAuth';
@@ -114,7 +118,8 @@ function LedgerDetails({ row }: { row: LedgerRow }) {
   );
 }
 
-type Modal = 'ban' | 'giftBlock' | 'recharge' | 'adjust' | 'tier' | 'shortId' | 'edit' | null;
+type Modal =
+  'ban' | 'giftBlock' | 'recharge' | 'adjust' | 'tier' | 'removeTier' | 'shortId' | 'edit' | null;
 
 export function UserDetailPage() {
   const { uid = '' } = useParams();
@@ -322,6 +327,11 @@ export function UserDetailPage() {
                         {can('users.edit') && (
                           <Button icon={<CrownFilled />} onClick={() => setModal('tier')}>
                             Assign Tier Package
+                          </Button>
+                        )}
+                        {can('users.edit') && (
+                          <Button danger onClick={() => setModal('removeTier')}>
+                            Remove Tier Package
                           </Button>
                         )}
                         {can('users.edit') && (
@@ -606,6 +616,11 @@ export function UserDetailPage() {
       </FormModal>
 
       <AssignTierPackageModal uid={uid} open={modal === 'tier'} onClose={() => setModal(null)} />
+      <RemoveTierPackageModal
+        uid={uid}
+        open={modal === 'removeTier'}
+        onClose={() => setModal(null)}
+      />
 
       <FormModal<{ shortId: string }>
         open={modal === 'shortId'}

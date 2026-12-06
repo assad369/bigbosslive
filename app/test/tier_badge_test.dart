@@ -72,6 +72,18 @@ void main() {
     expect(find.byType(TierBadgeView), findsNothing);
   });
 
+  testWidgets('an explicit badgeSize sets the size, even below the minimum', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      _wrap(BBAvatar.user(_user(_image), size: 24, badgeSize: 14)),
+    );
+    final view = find.byType(TierBadgeView);
+    expect(view, findsOneWidget);
+    // Inside the slot's 1.5px ring.
+    expect(tester.getRect(view).width, closeTo(14 - 3, 0.5));
+  });
+
   testWidgets('an image-only badge draws the image', (tester) async {
     await tester.pumpWidget(
       _wrap(const TierBadgeView(badge: _image, size: 40)),
