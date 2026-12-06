@@ -17,6 +17,7 @@ import {
   parseParams,
   parseQuery,
   toObjectId,
+  uidParam,
 } from '../lib/http.js';
 import { unauthorized } from '../lib/errors.js';
 import { hasPermission } from '../middleware/rbac.js';
@@ -152,7 +153,7 @@ export function liveRoutes(ctx: Ctx): Router {
   });
 
   r.delete('/bans/:uid', async (req, res) => {
-    const { uid } = z.object({ uid: z.string().min(1).max(128) }).parse(req.params);
+    const { uid } = parseParams(req, uidParam);
     await live.unbanFromRoom(currentUser(req).uid, uid);
     res.status(204).end();
   });

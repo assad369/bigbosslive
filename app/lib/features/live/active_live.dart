@@ -94,15 +94,19 @@ class ActiveLiveNotifier extends Notifier<ActiveLive?> {
   }
 
   /// The controller for [roomId]. Reuses the active one when it is the same room, so
-  /// re-opening a minimized live restores it without rejoining. Returns null while the
-  /// user is hosting a different live: one session at a time, and a host can't leave theirs.
+  /// re-opening a minimized live restores it without rejoining. A session that is over
+  /// (removed, ended, failed) is never reused: opening the room again joins afresh, so a
+  /// lifted ban or a host back on air is picked up. Returns null while the user is hosting
+  /// a different live: one session at a time, and a host can't leave theirs.
   LiveRoomController? attach(
     String roomId, {
     LiveSession? hostSession,
     String? password,
   }) {
     final cur = _current;
-    if (cur != null && cur.roomId == roomId) {
+    if (cur != null &&
+        cur.roomId == roomId &&
+        !_isOver(cur.controller.status)) {
       _lease++;
       _set(ActiveLive(cur.controller));
       return cur.controller;

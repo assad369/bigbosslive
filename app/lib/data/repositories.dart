@@ -314,6 +314,11 @@ class LiveRepository {
         '/live/$roomId/viewers',
         query: {if (limit != null) 'limit': '$limit'},
       )).list('items', UserBrief.fromJson);
+
+  /// People the signed-in host banned from their lives, and lifting one.
+  Future<List<LiveBan>> liveBans() async =>
+      (await _api.get('/live/bans')).list('items', LiveBan.fromJson);
+  Future<void> liftLiveBan(String uid) => _api.delete('/live/bans/$uid');
   Future<void> kick(String roomId, String uid, {int? banMinutes = 60}) =>
       _api.post(
         '/live/$roomId/kick',

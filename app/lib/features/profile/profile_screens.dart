@@ -29,6 +29,12 @@ final _supportersProvider = FutureProvider.autoDispose.family(
 final _blockedProvider = FutureProvider.autoDispose(
   (ref) => ref.watch(accountRepo).blocked(),
 );
+
+/// People the signed-in user banned from their lives ("Remove from live", "Ban from my
+/// lives"). Unblocking someone lifts their ban too, so both lists reload together.
+final _liveBansProvider = FutureProvider.autoDispose(
+  (ref) => ref.watch(liveRepo).liveBans(),
+);
 final _versionProvider = FutureProvider((_) => PackageInfo.fromPlatform());
 
 class MeScreen extends ConsumerWidget {
@@ -415,10 +421,18 @@ class UserProfileScreen extends ConsumerWidget {
                     );
                   }
                   if (v == 'block') {
+                    // Unblocking also lifts a ban from my lives (server side).
                     await ref
                         .read(accountRepo)
                         .block(uid, !(user.value?.isBlocked ?? false));
                     ref.invalidate(userProvider(uid));
+                  }
+                  if (v == 'live_unban') {
+                    await ref.read(liveRepo).liftLiveBan(uid);
+                    ref.invalidate(userProvider(uid));
+                    if (context.mounted) {
+                      showMessage(context, 'They can join your lives again');
+                    }
                   }
                 } catch (e) {
                   if (context.mounted) showError(context, e);
@@ -432,6 +446,12 @@ class UserProfileScreen extends ConsumerWidget {
                     user.value?.isBlocked ?? false ? 'Unblock' : 'Block',
                   ),
                 ),
+                if ((user.value?.liveBanned ?? false) &&
+                    !(user.value?.isBlocked ?? false))
+                  const PopupMenuItem(
+                    value: 'live_unban',
+                    child: Text('Unban from my lives'),
+                  ),
               ],
             ),
         ],
@@ -960,7 +980,7 @@ class SettingsScreen extends ConsumerWidget {
           ),
           ListTile(
             leading: const Icon(Icons.block_outlined),
-            title: const Text('Blocked users'),
+            title: const Text('Blocked & banned users'),
             onTap: () => context.push('/settings/blocked'),
           ),
           const Divider(),
@@ -1163,52 +1183,99 @@ class BlockedUsersScreen extends ConsumerStatefulWidget {
 class _BlockedUsersScreenState extends ConsumerState<BlockedUsersScreen> {
   final _busy = <String>{};
 
-  Future<void> _unblock(UserBrief u) async {
-    if (!_busy.add(u.id)) return;
+  Future<void> _run(String uid, Future<void> Function() action) async {
+    if (!_busy.add(uid)) return;
     setState(() {});
     try {
-      await ref.read(accountRepo).block(u.id, false);
-      ref.invalidate(_blockedProvider);
+      await action();
+      // Unblocking also lifts a live ban, so both lists can change.
+      ref
+        ..invalidate(_blockedProvider)
+        ..invalidate(_liveBansProvider)
+        ..invalidate(userProvider(uid));
     } catch (e) {
       if (mounted) showError(context, e);
     } finally {
-      _busy.remove(u.id);
+      _busy.remove(uid);
       if (mounted) setState(() {});
     }
   }
 
+  void _unblock(String uid) =>
+      _run(uid, () => ref.read(accountRepo).block(uid, false));
+
+  void _unban(String uid) =>
+      _run(uid, () => ref.read(liveRepo).liftLiveBan(uid));
+
+  Future<void> _reload() => Future.wait([
+    ref.refresh(_blockedProvider.future),
+    ref.refresh(_liveBansProvider.future),
+  ]);
+
   @override
   Widget build(BuildContext context) {
-    final list = ref.watch(_blockedProvider);
+    final blocked = ref.watch(_blockedProvider);
+    final bans = ref.watch(_liveBansProvider);
     return Scaffold(
-      appBar: AppBar(title: const Text('Blocked users')),
+      appBar: AppBar(title: const Text('Blocked & banned users')),
       body: AsyncView(
-        value: list,
+        value: blocked,
         onRetry: () => ref.invalidate(_blockedProvider),
-        data: (items) => RefreshIndicator(
-          onRefresh: () => ref.refresh(_blockedProvider.future),
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            children: [
-              if (items.isEmpty) ...[
-                const SizedBox(height: 80),
-                const EmptyState(
-                  icon: Icons.block_outlined,
-                  title: 'You have not blocked anyone',
-                ),
-              ],
-              for (final u in items)
-                UserTile(
-                  key: ValueKey(u.id),
-                  user: u,
-                  trailing: TextButton(
-                    onPressed: _busy.contains(u.id) ? null : () => _unblock(u),
-                    child: const Text('Unblock'),
+        data: (items) {
+          final banned = bans.value ?? const <LiveBan>[];
+          return RefreshIndicator(
+            onRefresh: _reload,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              children: [
+                if (items.isEmpty && banned.isEmpty && !bans.isLoading) ...[
+                  const SizedBox(height: 80),
+                  const EmptyState(
+                    icon: Icons.block_outlined,
+                    title: 'You have not blocked or banned anyone',
                   ),
-                ),
-            ],
-          ),
-        ),
+                ],
+                if (items.isNotEmpty) const _SectionLabel('Blocked'),
+                for (final u in items)
+                  UserTile(
+                    key: ValueKey('block:${u.id}'),
+                    user: u,
+                    trailing: TextButton(
+                      onPressed: _busy.contains(u.id)
+                          ? null
+                          : () => _unblock(u.id),
+                      child: const Text('Unblock'),
+                    ),
+                  ),
+                if (banned.isNotEmpty)
+                  const _SectionLabel('Banned from your lives'),
+                for (final b in banned)
+                  if (b.user case final u?)
+                    UserTile(
+                      key: ValueKey('ban:${b.userId}'),
+                      user: u,
+                      subtitle: b.until == null
+                          ? 'Until you unban them'
+                          : 'Until ${Fmt.dateTime(b.until!)}',
+                      trailing: TextButton(
+                        onPressed: _busy.contains(b.userId)
+                            ? null
+                            : () => _unban(b.userId),
+                        child: const Text('Unban'),
+                      ),
+                    ),
+                if (bans.hasError)
+                  ListTile(
+                    title: const Text('Could not load your live bans'),
+                    trailing: TextButton(
+                      onPressed: () => ref.invalidate(_liveBansProvider),
+                      child: const Text('Retry'),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

@@ -223,7 +223,8 @@ class LiveUserSheet extends ConsumerWidget {
                 context,
                 'Ban ${user.displayName}?',
                 message: c.isHost
-                    ? 'They won’t be able to join any of your lives until you unban them.'
+                    ? 'They won’t be able to join any of your lives until you unban them '
+                          '(Settings → Blocked & banned users, or their profile).'
                     : 'They won’t be able to join any of ${c.detail?.room.host.displayName ?? 'this host'}’s lives until the ban is lifted.',
                 action: 'Ban',
               )) {

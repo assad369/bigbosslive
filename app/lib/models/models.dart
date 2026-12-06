@@ -225,6 +225,7 @@ class PublicUser {
     this.agencyId,
     this.isFollowing = false,
     this.isBlocked = false,
+    this.liveBanned = false,
     this.diamonds,
   });
 
@@ -238,6 +239,9 @@ class PublicUser {
   final String? agencyId;
   final bool isFollowing;
   final bool isBlocked;
+
+  /// Banned from the viewer's own lives (`room_bans`), which they can lift from the profile.
+  final bool liveBanned;
 
   /// Current wallet balance, sent with a profile (`GET /users/:uid`); null in lists and
   /// from older servers.
@@ -256,6 +260,7 @@ class PublicUser {
     agencyId: j.strOrNull('agencyId'),
     isFollowing: j.flag('isFollowing'),
     isBlocked: j.flag('isBlocked'),
+    liveBanned: j.flag('liveBanned'),
     diamonds: j['diamonds'] is num ? j.integer('diamonds') : null,
   );
 }
@@ -634,6 +639,25 @@ class ModeratedRoomBan {
     },
     until: j.date('until'),
     createdAt: j.date('createdAt'),
+  );
+}
+
+/// Someone the signed-in host banned from their lives (`GET /live/bans`).
+class LiveBan {
+  const LiveBan({required this.userId, this.user, this.until});
+  final String userId;
+  final UserBrief? user;
+
+  /// Null = until lifted.
+  final DateTime? until;
+
+  factory LiveBan.fromJson(Json j) => LiveBan(
+    userId: j.strOrNull('userId') ?? j.objOrNull('user')?.strOrNull('id') ?? '',
+    user: switch (j.objOrNull('user')) {
+      final u? => UserBrief.fromJson(u),
+      null => null,
+    },
+    until: j.date('until'),
   );
 }
 

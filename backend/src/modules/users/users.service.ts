@@ -266,7 +266,8 @@ export class UsersService {
 
   async publicProfile(uid: string, viewerUid: string | null) {
     const user = await this.get(uid);
-    const [isFollowing, isBlocked] =
+    const now = this.ctx.clock.now();
+    const [isFollowing, isBlocked, liveBanned] =
       viewerUid && viewerUid !== uid
         ? await Promise.all([
             this.ctx.col.follows.countDocuments(
@@ -277,14 +278,20 @@ export class UsersService {
               { blockerId: viewerUid, blockedId: uid },
               { limit: 1 },
             ),
+            // Banned from the viewer's own lives (`room_bans`), which the profile can lift.
+            this.ctx.col.roomBans.countDocuments(
+              { hostId: viewerUid, userId: uid, $or: [{ until: null }, { until: { $gt: now } }] },
+              { limit: 1 },
+            ),
           ])
-        : [0, 0];
+        : [0, 0, 0];
     return {
-      ...toPublicUser(user, this.ctx.clock.now()),
+      ...toPublicUser(user, now),
       // Wallet balances are public on profiles (stars are derived from it client-side).
       diamonds: user.wallet?.diamonds ?? 0,
       isFollowing: isFollowing > 0,
       isBlocked: isBlocked > 0,
+      liveBanned: liveBanned > 0,
     };
   }
 
@@ -323,8 +330,16 @@ export class UsersService {
     ]);
   }
 
+  /**
+   * Unblocking restores everything the unblocker had cut off, including a ban from their own
+   * lives (`room_bans`, from "Remove from live" / "Ban from my lives"). Both gate `/join`, and
+   * a host who unblocks someone expects them to be able to come back.
+   */
   async unblock(uid: string, target: string): Promise<void> {
-    await this.ctx.col.blocks.deleteOne({ blockerId: uid, blockedId: target });
+    await Promise.all([
+      this.ctx.col.blocks.deleteOne({ blockerId: uid, blockedId: target }),
+      this.ctx.col.roomBans.deleteOne({ hostId: uid, userId: target }),
+    ]);
   }
 
   async isBlockedEitherWay(a: string, b: string): Promise<boolean> {

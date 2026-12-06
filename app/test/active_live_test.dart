@@ -120,6 +120,17 @@ void main() {
     expect(container.read(activeLiveProvider)?.minimized, isFalse);
   });
 
+  test('re-opening a room you were removed from joins afresh', () {
+    final a = notifier().attach('r1')! as _FakeController;
+    // Removed while full screen (not minimized, so the session isn't dropped by itself).
+    a.status = LiveStatus.kicked;
+    final b = notifier().attach('r1')! as _FakeController;
+    expect(b, isNot(same(a)));
+    expect(a.disposed, isTrue);
+    expect(b.started, isTrue);
+    expect(notifier().current?.controller, same(b));
+  });
+
   test('opening another room replaces a viewer session', () {
     final a = notifier().attach('r1')! as _FakeController;
     final b = notifier().attach('r2');

@@ -18,7 +18,7 @@ Future<bool> confirmBlock(
       title: Text('Block $name?'),
       content: const Text(
         'They won’t be able to message you, follow you, comment on your posts or join your '
-        'lives. You can unblock them in Settings → Blocked users.',
+        'lives. You can unblock them in Settings → Blocked & banned users.',
       ),
       actions: [
         TextButton(

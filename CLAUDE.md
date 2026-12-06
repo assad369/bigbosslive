@@ -257,6 +257,13 @@ cd app && flutter analyze && flutter test && dart format lib test
 - Room lock (`locked`, `passwordHash`) is host-only and enforced at `/join`: staff, room admins
   and seated guests pass; others need the password (scrypt-hashed, guesses rate limited).
   Lock changes push `rooms:upserted` so home cards show the lock.
+- Two records gate `/join` for a host's lives: a room ban (`room_bans`, per host across all
+  their lives, from "Remove from live" (60 min) or "Ban from my lives" (`until: null`)) and a
+  profile block either way (`blocks`). Both must be liftable from the app: `UsersService.unblock`
+  also deletes the unblocker's own room ban, the profile shows "Unban from my lives" on
+  `liveBanned`, and Settings → Blocked & banned users lists `GET /live/bans` (active only) with
+  Unban (`DELETE /live/bans/:uid`). `ActiveLiveNotifier.attach` never reuses a session that is
+  over (kicked, ended, failed), so reopening the room re-runs `/join`.
 - Viewer counts come from `room_presence` rows maintained by LiveKit webhooks and recomputed on
   each event, so they are idempotent under redelivery.
 - In-room chat goes through `POST /live/:id/chat` (moderated) and is fanned out on the data

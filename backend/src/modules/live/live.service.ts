@@ -899,14 +899,17 @@ export class LiveService {
     await this.ctx.col.roomBans.deleteOne({ hostId, userId: targetUid });
   }
 
+  /** The host's active room bans. Expired rows wait for the TTL monitor, so filter them. */
   async roomBans(hostId: string) {
+    const now = this.ctx.clock.now();
     const rows = await this.ctx.col.roomBans
-      .find({ hostId })
-      .sort({ createdAt: -1 })
+      .find({ hostId, $or: [{ until: null }, { until: { $gt: now } }] })
+      .sort({ createdAt: -1, _id: -1 })
       .limit(500)
       .toArray();
     const briefs = await this.ctx.services.users.briefs(rows.map((r) => r.userId));
     return rows.map((r) => ({
+      userId: r.userId,
       user: briefs.get(r.userId) ?? null,
       until: r.until,
       createdAt: r.createdAt,

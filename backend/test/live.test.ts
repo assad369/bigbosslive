@@ -163,6 +163,74 @@ describe('live rooms', () => {
     expect((await h.api.post(`/v1/live/${roomId}/join`).set(h.as('troll'))).status).toBe(200);
   });
 
+  it('lets the host lift a permanent ban from their list, and the user rejoins', async () => {
+    await h.user('banned-a');
+    await h.api
+      .post(`/v1/live/${roomId}/kick`)
+      .set(h.as('host'))
+      .send({ userId: 'banned-a', banMinutes: null })
+      .expect(204);
+    const refused = await h.api.post(`/v1/live/${roomId}/join`).set(h.as('banned-a'));
+    expect(refused.status).toBe(403);
+    expect(refused.body.error.code).toBe('room_banned');
+
+    const list = await h.api.get('/v1/live/bans').set(h.as('host')).expect(200);
+    expect(list.body.items).toContainEqual(
+      expect.objectContaining({ userId: 'banned-a', until: null }),
+    );
+    const profile = await h.api.get('/v1/users/banned-a').set(h.as('host')).expect(200);
+    expect(profile.body.user.liveBanned).toBe(true);
+
+    await h.api.delete('/v1/live/bans/banned-a').set(h.as('host')).expect(204);
+    expect((await h.api.post(`/v1/live/${roomId}/join`).set(h.as('banned-a'))).status).toBe(200);
+    expect(
+      (await h.api.get('/v1/users/banned-a').set(h.as('host')).expect(200)).body.user.liveBanned,
+    ).toBe(false);
+    // Lifting again is a no-op.
+    await h.api.delete('/v1/live/bans/banned-a').set(h.as('host')).expect(204);
+  });
+
+  it('leaves expired bans out of the host list', async () => {
+    await h.user('banned-b');
+    await h.api
+      .post(`/v1/live/${roomId}/kick`)
+      .set(h.as('host'))
+      .send({ userId: 'banned-b', banMinutes: 5 })
+      .expect(204);
+    const uids = async () =>
+      (await h.api.get('/v1/live/bans').set(h.as('host')).expect(200)).body.items.map(
+        (b: { userId: string }) => b.userId,
+      );
+    expect(await uids()).toContain('banned-b');
+    h.clock.advance(6 * 60);
+    expect(await uids()).not.toContain('banned-b');
+  });
+
+  it('unblocking also lifts the unblocker’s live ban, and only theirs', async () => {
+    await h.user('banned-c');
+    await h.api.post('/v1/users/banned-c/block').set(h.as('host')).expect(204);
+    await h.api
+      .post(`/v1/live/${roomId}/kick`)
+      .set(h.as('host'))
+      .send({ userId: 'banned-c', banMinutes: null })
+      .expect(204);
+    // Another host's ban on the same user.
+    await h.ctx.col.roomBans.insertOne({
+      hostId: 'viewer',
+      userId: 'banned-c',
+      until: null,
+      by: 'viewer',
+      createdAt: h.clock.now(),
+    });
+    expect((await h.api.post(`/v1/live/${roomId}/join`).set(h.as('banned-c'))).status).toBe(403);
+
+    await h.api.delete('/v1/users/banned-c/block').set(h.as('host')).expect(204);
+    expect((await h.api.post(`/v1/live/${roomId}/join`).set(h.as('banned-c'))).status).toBe(200);
+    const profile = await h.api.get('/v1/users/banned-c').set(h.as('host')).expect(200);
+    expect(profile.body.user).toMatchObject({ isBlocked: false, liveBanned: false });
+    expect(await h.ctx.col.roomBans.countDocuments({ userId: 'banned-c' })).toBe(1);
+  });
+
   it('moderates in-room chat and fans it out on the data channel', async () => {
     const ok = await h.api
       .post(`/v1/live/${roomId}/chat`)
